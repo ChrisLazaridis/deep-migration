@@ -1,0 +1,34 @@
+# Normalize repository text to LF for cross-platform use.
+* text=auto eol=lf
+
+# Explicit text formats.
+*.sh      text eol=lf
+*.py      text eol=lf
+*.toml    text eol=lf
+*.lock    text eol=lf
+*.md      text eol=lf
+*.txt     text eol=lf
+*.json    text eol=lf
+*.yaml    text eol=lf
+*.yml     text eol=lf
+*.csv     text eol=lf
+
+# Windows-native script formats may keep CRLF.
+*.bat     text eol=crlf
+*.cmd     text eol=crlf
+*.ps1     text eol=crlf
+
+# Binary formats.
+*.png     binary
+*.jpg     binary
+*.jpeg    binary
+*.gif     binary
+*.pdf     binary
+*.zip     binary
+*.gz      binary
+*.npy     binary
+*.npz     binary
+*.pt      binary
+*.pth     binary
+*.ckpt    binary
+*.parquet binary

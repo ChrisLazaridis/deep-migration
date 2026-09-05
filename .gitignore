@@ -1,0 +1,136 @@
+# -----------------------------------------------------------------------------
+# Python / environments
+# -----------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.so
+
+# Canonical .python-version is versioned; machine-local overrides are not.
+.python-version.local
+
+.venv/
+venv/
+env/
+.env
+.env.*
+
+# -----------------------------------------------------------------------------
+# Build / package output
+# -----------------------------------------------------------------------------
+build/
+dist/
+*.egg-info/
+*.whl
+*.tar.gz
+
+# -----------------------------------------------------------------------------
+# Tests / tooling / caches
+# -----------------------------------------------------------------------------
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.hypothesis/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.cache/
+**/cache/
+*.cache
+
+# -----------------------------------------------------------------------------
+# Editors / operating systems
+# -----------------------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+__MACOSX/
+Thumbs.db
+
+# -----------------------------------------------------------------------------
+# Logs / temporary / scratch
+# -----------------------------------------------------------------------------
+*.log
+tmp/
+temp/
+.runtime/
+*.tmp
+*.bak
+*.orig
+
+# -----------------------------------------------------------------------------
+# Run Management
+#
+# Version the orchestration itself (env.sh, lib/, scripts/, etc.), but never
+# version machine/runtime state.
+# -----------------------------------------------------------------------------
+Run_Management/**/logs/*
+!Run_Management/**/logs/.gitkeep
+
+Run_Management/**/pids/*
+!Run_Management/**/pids/.gitkeep
+
+Run_Management/**/state/*
+!Run_Management/**/state/.gitkeep
+
+# Future runtime/scratch directories if a generalized Run_Management creates
+# them beneath its own tree.
+Run_Management/**/jobs/
+Run_Management/**/runtime/
+Run_Management/**/scratch/
+
+# -----------------------------------------------------------------------------
+# Results
+#
+# Do not version HPO studies, checkpoints, ledgers, prediction artifacts,
+# cohort state, or intermediate/final experiment machinery.
+#
+# The sole public result artifact is the derived reporting layer.
+# -----------------------------------------------------------------------------
+Results/*
+!Results/oecd_temporal_migration/
+
+Results/oecd_temporal_migration/*
+!Results/oecd_temporal_migration/reporting/
+!Results/oecd_temporal_migration/reporting/**
+
+# -----------------------------------------------------------------------------
+# Scientific data / generated model artifacts
+# -----------------------------------------------------------------------------
+Data/
+Code/Graph_data/
+Code/Gravity/Analysis/
+Code/Gravity/csvs/
+Code/Gravity/figures/
+
+Code/Results*/
+Code/Weights*/
+Code/**/results/
+Code/**/weights/
+
+Code/**/*.db
+Code/**/*.sqlite*
+Code/**/*.pt
+Code/**/*.pth
+Code/**/*.ckpt
+
+# -----------------------------------------------------------------------------
+# Generated visualization / analysis output
+# -----------------------------------------------------------------------------
+graphify-out/
+Code/graphify-out/
+Code/Evaluation/graphify-out/
+Code/Visualization/figs/
+Code/Visualization/graphs/
+.graphifyignore
+
+# -----------------------------------------------------------------------------
+# High-volume derived reporting tables
+# -----------------------------------------------------------------------------
+Results/oecd_temporal_migration/reporting/tables/scientific_corridor_metrics.csv
+Results/oecd_temporal_migration/reporting/tables/scientific_bilateral_diagnostics.csv
+Results/oecd_temporal_migration/reporting/tables/scientific_bilateral_sets.csv

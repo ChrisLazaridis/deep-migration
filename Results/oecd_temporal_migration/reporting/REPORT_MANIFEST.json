@@ -1,0 +1,256 @@
+{
+  "bootstrap_recomputed": false,
+  "generated_artifacts": [
+    {
+      "path": "plots/fusion_rolling_minus_rf_distill.png",
+      "sha256": "03bf0973e10dbde7c863d61f46103aa9df8955af3a16d61dff8a05847afc181f",
+      "size_bytes": 44425
+    },
+    {
+      "path": "plots/global_CPC.png",
+      "sha256": "4a81cb376a6edb54d182c3f3d4df61c2163dd73c2b998057e7ef6d59960b4c93",
+      "size_bytes": 124625
+    },
+    {
+      "path": "plots/global_Flow_Weighted_Log_MAE.png",
+      "sha256": "b01c2123d479dd8cbe04dcc7016685db83d8fc1d8c11ff4bb2f33d938cb44ea6",
+      "size_bytes": 129295
+    },
+    {
+      "path": "plots/global_Log_RMSE.png",
+      "sha256": "9e109906ac09b15861df5104f653c2cc7a875f1b045f6ef03ef6fb52add8b7e9",
+      "size_bytes": 126734
+    },
+    {
+      "path": "plots/global_R2.png",
+      "sha256": "ecdb25c80751adf938711829311a553aa141570b120a3182c2e172d211257992",
+      "size_bytes": 121905
+    },
+    {
+      "path": "plots/global_RMSE.png",
+      "sha256": "12c1c48e665fdafc90a479991d2dbccdaf9cd17d63c3c0769d828e4665b2799c",
+      "size_bytes": 122342
+    },
+    {
+      "path": "plots/global_Surge_F1.png",
+      "sha256": "bf77c191774696594422db167056fe6dd056cf7c38425e39e95bfd465ec1fe81",
+      "size_bytes": 122795
+    },
+    {
+      "path": "plots/global_WAPE.png",
+      "sha256": "bfca12c037efcf22bbf0509aeddcbb5a13bf2937385032fb92f32d75c74d6d02",
+      "size_bytes": 124222
+    },
+    {
+      "path": "plots/knockout_delta_CPC.png",
+      "sha256": "e390be1466d1fa6aa7d4813eecfc5d7ab668d1bcb6c04b79bc7f3c832640ac3c",
+      "size_bytes": 55234
+    },
+    {
+      "path": "plots/knockout_delta_Log_RMSE.png",
+      "sha256": "f1950126f90741d89687405f6370ae90096508c393dae9107b5435476a82c330",
+      "size_bytes": 55349
+    },
+    {
+      "path": "plots/knockout_delta_Surge_F1.png",
+      "sha256": "72b9904af917965454681db50e802901e677b303289891f035326e3dc91651ac",
+      "size_bytes": 55071
+    },
+    {
+      "path": "plots/knockout_delta_WAPE.png",
+      "sha256": "fdc48dbbb9ab64ebcc0c4e85b0b9336542762860744c5a4e584e213d9441dab5",
+      "size_bytes": 54868
+    },
+    {
+      "path": "plots/per_year_CPC.png",
+      "sha256": "e62377c3bb3e31f7895b7b3197573e87816c064900be6f2344c0861bacd71de2",
+      "size_bytes": 132635
+    },
+    {
+      "path": "plots/per_year_Log_RMSE.png",
+      "sha256": "182b28a57ea46ef9be231c2087617cf35d894f9acec4281fb6fa2504a4ea3d9e",
+      "size_bytes": 111443
+    },
+    {
+      "path": "plots/per_year_Surge_F1.png",
+      "sha256": "3af312ca118a2d9ef19f2c6cf08e869ba44aee114d372cf7e318156b857776ea",
+      "size_bytes": 189126
+    },
+    {
+      "path": "plots/per_year_WAPE.png",
+      "sha256": "17cb4af76f6ced257219391fde25de1c2a26c19d9ce14bee039ec6e1f25c3bab",
+      "size_bytes": 155867
+    },
+    {
+      "path": "README.md",
+      "sha256": "f198b7bedd233b87a395aa6c181a30d8729952a5a77e135628b233fbe29533b8",
+      "size_bytes": 5748
+    },
+    {
+      "path": "tables/canonical_global_metrics_by_model_identity.csv",
+      "sha256": "f9d52d4cb5e90114a457fd217842c68d910f3c3542ae8af437470f327b02caf3",
+      "size_bytes": 28154
+    },
+    {
+      "path": "tables/comparable_mass_metrics.csv",
+      "sha256": "260162232cebce2e3697aac26112d1d17760ff28e1d9caf2c5f158a811c0d33e",
+      "size_bytes": 1869908
+    },
+    {
+      "path": "tables/condition_coverage.csv",
+      "sha256": "9d0dedb3f55e84da4b55cc82d57f77c6cac923206a5aaa4841f1f960468554e6",
+      "size_bytes": 39822
+    },
+    {
+      "path": "tables/controlled_ablation_results.csv",
+      "sha256": "836ec0dd6d6414ac0a0c0ec5ecab97bcdfdf91bf8c85b17d36d7720fd564ebb4",
+      "size_bytes": 79204
+    },
+    {
+      "path": "tables/decline_metrics.csv",
+      "sha256": "734c357eeb2a4c66a40495905a611f0bbeb70f2507a1d40b64b80629d39d2c37",
+      "size_bytes": 717334
+    },
+    {
+      "path": "tables/deterministic_naive_baselines.csv",
+      "sha256": "00f696236605ebb9eba1c12d5a23861aa7b4d04e674ef57c87d6c885571c3426",
+      "size_bytes": 131424
+    },
+    {
+      "path": "tables/divergence_inventory.csv",
+      "sha256": "2c1e30d1942e0098290e6aaaf4dff332ea8ec52a5d24db635482e832aeb0ddcd",
+      "size_bytes": 4603
+    },
+    {
+      "path": "tables/global_metrics_all_models_long.csv",
+      "sha256": "d0b6f3e1d7b897a71ef92a6c11faba698697b40469370106d1f8cbd4dc73fb83",
+      "size_bytes": 334507
+    },
+    {
+      "path": "tables/global_primary_metrics_long.csv",
+      "sha256": "943d1bd238eed59f84a096e026952378af95625fe9002f738904644e3a1d0eb4",
+      "size_bytes": 318683
+    },
+    {
+      "path": "tables/global_primary_metrics_wide.csv",
+      "sha256": "81f56463af23aff18f7d2a55e5d6eae0b2b29904949a03e771e4c024b54a8892",
+      "size_bytes": 25866949
+    },
+    {
+      "path": "tables/learned_comparison_models.csv",
+      "sha256": "bbc7e844fdad42b3a2ef210ccf58e1b2fcf800cd3dd006c04737da85cbb4a619",
+      "size_bytes": 88978
+    },
+    {
+      "path": "tables/learned_principal_models.csv",
+      "sha256": "5b68442a77ea5f69d8fe4a98df12819fe6b324a018af96823ff34b9f4b288ccd",
+      "size_bytes": 36686
+    },
+    {
+      "path": "tables/model_metadata.csv",
+      "sha256": "6ffd24fa1c3d383686d062db4f484323c0d97946ca4c58c9fff4824e86c26676",
+      "size_bytes": 9277
+    },
+    {
+      "path": "tables/model_year_inventory.csv",
+      "sha256": "2cd01aa21460a284287cff712440b25564542c37e112d035de361d9faa6f8c6c",
+      "size_bytes": 64758
+    },
+    {
+      "path": "tables/paired_comparison_inventory.csv",
+      "sha256": "55571a7e2fdeb6838bbe19e6d5c5cac78b6dfad3df45ba1b5ae0526a254666ad",
+      "size_bytes": 21030
+    },
+    {
+      "path": "tables/paired_comparisons_summary.csv",
+      "sha256": "b35d9b8184db6277673cf77d4fe0491f4f7f820e7e68a80db6f6aa2eb9a6c88d",
+      "size_bytes": 83024
+    },
+    {
+      "path": "tables/per_year_metrics.csv",
+      "sha256": "5da88ca78f4b767aa04b65c4cc6ed3e3cc0254a16bfce4ded5c98d6b90465b23",
+      "size_bytes": 1671696
+    },
+    {
+      "path": "tables/scientific_bilateral_diagnostics.csv",
+      "sha256": "c778e23c0a68470a012d51b7b5628c5fd8e9b1006ac55a19be3781577ff88878",
+      "size_bytes": 727303035
+    },
+    {
+      "path": "tables/scientific_bilateral_metrics.csv",
+      "sha256": "311fe31f1d81ea0b25c3a27d2b47d6fc994a9d48984d5af2eb7b1b4b591bffa8",
+      "size_bytes": 1470999
+    },
+    {
+      "path": "tables/scientific_bilateral_sets.csv",
+      "sha256": "85696a3e8fec9e35e2f4d16ceaae5d35b3960866ca3ff6b9cc2bbc3e069c8e3f",
+      "size_bytes": 727303035
+    },
+    {
+      "path": "tables/scientific_comparable_mass_tables.csv",
+      "sha256": "56aeb336cc1c852ed483fa61991004521170c29d69645d09f7559d87199adf84",
+      "size_bytes": 4761632
+    },
+    {
+      "path": "tables/scientific_corridor_metrics.csv",
+      "sha256": "a0358dff0426f4f0995eaaaa36ab1be5cc523be2b29888ee74baaf9040fae67a",
+      "size_bytes": 194388177
+    },
+    {
+      "path": "tables/scientific_destination_total_diagnostics.csv",
+      "sha256": "dfe55453d97b528d6bb2d37b61b13a05a328f999c3a757fc94724e89f9185c54",
+      "size_bytes": 5368422
+    },
+    {
+      "path": "tables/scientific_world_tables.csv",
+      "sha256": "6923c419a6eca2c864483373643d615851b138cc0bc1cc9671811131c657cd7a",
+      "size_bytes": 2890668
+    },
+    {
+      "path": "tables/secondary_ensembles_inventory.csv",
+      "sha256": "bc30fb6afa7b41721c22640495b4c87a95bd615f1ac01e333355325ae5900adc",
+      "size_bytes": 15706
+    },
+    {
+      "path": "tables/seed_aggregates_all.csv",
+      "sha256": "2edbdcc69433de21f6155fea416e603f593413d6abe1ddce0de736fe94ba89d4",
+      "size_bytes": 9512711
+    },
+    {
+      "path": "tables/seed_coverage.csv",
+      "sha256": "379af07ec0a8782d453a48da08b8a37c365ea3a9bbb0f5eecd7596f576a7da6f",
+      "size_bytes": 5592
+    },
+    {
+      "path": "tables/surge_metrics.csv",
+      "sha256": "90d48a3ce9632c64b460e55cc8ce4e8dcddb325b5581b28b5b7597f0276d4f9d",
+      "size_bytes": 868243
+    },
+    {
+      "path": "tables/unpaired_comparisons.csv",
+      "sha256": "01cd352d9dfdfa6fd4c4908aa445b321cfa3a1a391b780e73fe1a5a846249c93",
+      "size_bytes": 30218701
+    },
+    {
+      "path": "tables/unpaired_comparisons_raw.csv",
+      "sha256": "01cd352d9dfdfa6fd4c4908aa445b321cfa3a1a391b780e73fe1a5a846249c93",
+      "size_bytes": 30218701
+    }
+  ],
+  "metrics_recomputed": false,
+  "model_training_or_inference_run": false,
+  "read_only_scientific_sources": [
+    {
+      "path": "ROLLING_COMPLETION_AUDIT.json",
+      "sha256": "56d303fe98f65a5739fdea1ade1d6565559fe4b246c37d15838f95763924ea2d",
+      "size_bytes": 141260
+    },
+    {
+      "path": "ROLLING_FINALIZATION.json",
+      "sha256": "2a5cb4f28d61f690d58f22a275436aba6a8e1bbc46ebf73947e34dcb2be165dd",
+      "size_bytes": 10979318103
+    }
+  ],
+  "schema_version": "canonical_rolling_derived_reporting_v1",
+  "scientific_artifacts_modified": false
+}
