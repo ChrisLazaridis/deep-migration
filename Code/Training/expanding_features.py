@@ -485,6 +485,22 @@ class ExpandingFeatureBuilder:
         self, *, family: str, scope: ExpandingTrainingScope, validation_year: int,
         scoring_mode: str = "development",
     ) -> ExpandingFeatureResult:
+        """Build cutoff-safe features and the sealed validation capability.
+
+        Args:
+            family: Tower, benchmark, or Fusion family whose features are needed.
+            scope: Historical raw, observed, and finite arrays [years, nodes, nodes],
+                with pair masks [nodes, nodes].
+            validation_year: Target year following the scope's training cutoff.
+            scoring_mode: Development or rolling policy for post-prediction truth.
+
+        Returns:
+            Prepared family features and a scoring gate that still holds target truth.
+
+        Raises:
+            ArtifactError: If the scoring mode or required source data is invalid.
+        """
+        # 1. Build the components that own their required cutoff-safe sources.
         scoring_mode = _validate_scoring_mode(scoring_mode)
         labels = tuple(scope.node_labels)
         train_years = tuple(int(year) for year in scope.years)
@@ -531,7 +547,8 @@ class ExpandingFeatureBuilder:
             pass
         rf_train_x = np.empty((0, 1), dtype=np.float64)
         rf_train_y = np.empty((0,), dtype=np.float64)
-        rf_train_years = np.empty((0,), dtype=np.int64)
+        # 2. Assemble the shared lag rows for Random Forest and surge detection.
+        rf_train_years = np.empty((0,), dtype=np.int64)  # [training_rows]
         rf_validation_x = np.empty((0, 1), dtype=np.float64)
         rf_validation_pairs = np.empty((0, 2), dtype=np.int64)
         if family in {"random_forest", "surge_logistic", "fusion"}:

@@ -565,6 +565,20 @@ class OECDCutoffProvider:
         self, capability: Any, features: Any, scoring: Any | None = None,
         *, private_state_applied: bool = False,
     ) -> dict[str, Mapping[str, Any]]:
+        """Package cutoff-safe model inputs with the designated scoring gate.
+
+        Args:
+            capability: Sealed calendar and prediction masks [nodes, nodes].
+            features: Prepared family arrays, including one-column lag matrices
+                [rows, 1] for Random Forest and the surge classifier.
+            scoring: Optional sealed evaluation object. A target-free placeholder
+                is used for test-only direct packaging when it is omitted.
+            private_state_applied: Whether a caller supplied model-private history.
+
+        Returns:
+            Read-only data components indexed by model family.
+        """
+        # 1. Resolve shared metadata and gates before packaging any features.
         import numpy as np
 
         if scoring is None:
@@ -578,6 +592,7 @@ class OECDCutoffProvider:
             scoring = _NoTruthScoring()
         shared = self._shared_component_data(capability, features, scoring)
         shared["private_state_applied"] = bool(private_state_applied)
+        # 2. Build family data views over the same sealed temporal boundary.
         tower_a = {
             **shared,
             "status": "ready",
@@ -1149,6 +1164,25 @@ class SyntheticCutoffProvider:
         scoring_mode: str | None = None,
         state_override: Any | None = None,
     ) -> Mapping[str, Any]:
+        """Build a synthetic family payload with the real cutoff and truth contracts.
+
+        Args:
+            family: Requested model family, defaulting to Fusion.
+            train_cutoff_year: Last observable training year.
+            validation_year: Synthetic target year, defaulting to cutoff plus one.
+            phase: Development or rolling execution stage.
+            cutoff_year: Alternate cutoff argument when train_cutoff_year is absent.
+            scoring_mode: Optional scoring-policy override supported by the phase.
+            state_override: Optional finite history [years, nodes, nodes] for
+                non-rolling test calls.
+
+        Returns:
+            Synthetic feature payload and a still-sealed target truth gate.
+
+        Raises:
+            ArtifactError: If the family, cutoff, stage, or history violates the contract.
+        """
+        # 1. Resolve the calendar and generate observations through the cutoff.
         import numpy as np
 
         resolved_scoring_mode = scoring_mode_for_phase(phase, scoring_mode)
@@ -1179,6 +1213,7 @@ class SyntheticCutoffProvider:
             arrays["tower_c_dynamic"][:, :, : len(arrays["train_years"]), 0] = np.log1p(
                 arrays["finite"]
             ).transpose(1, 2, 0)
+        # 2. Package the observed history and defer target truth to its gate.
         labels = arrays["labels"]
         def target_truth() -> tuple[Any, Any]:
             target_arrays = self._arrays(int(validation_year), int(validation_year) + 1)

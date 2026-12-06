@@ -62,6 +62,12 @@ class TowerInitialization:
     active_towers: tuple[str, ...] = TOWER_FAMILIES
 
     def __post_init__(self) -> None:
+        """Verify every active tower has finite, matching initialization fields.
+
+        Raises:
+            ArtifactError: If the schema, cutoff, active roster, or states are invalid.
+        """
+        # 1. Validate the initialization's protocol and historical cutoff.
         if self.schema_version != TOWER_INITIALIZATION_SCHEMA:
             raise ArtifactError("Unsupported TowerInitialization schema.")
         if not str(self.fold_id).strip():
@@ -76,6 +82,7 @@ class TowerInitialization:
         )
         if cutoff_year < 0 and compatibility != "historical_bundle_adapter":
             raise ArtifactError("TowerInitialization cutoff is malformed.")
+        # 2. Check that the selected configurations and tensors cover the active set.
         active = tuple(self.active_towers)
         if not active or len(set(active)) != len(active) or not set(active) <= set(TOWER_FAMILIES):
             raise ArtifactError("TowerInitialization active tower inventory is invalid.")
@@ -225,6 +232,7 @@ class TowerInitialization:
                     ) from exc
 
     def copy(self) -> "TowerInitialization":
+        """Return an independent copy of the active tower states and settings."""
         return TowerInitialization.create(
             fold_id=self.fold_id,
             train_cutoff_year=self.train_cutoff_year,

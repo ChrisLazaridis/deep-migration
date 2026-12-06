@@ -251,6 +251,20 @@ def _engine(config: Mapping[str, Any], *, output_root: Path, data_root: Path) ->
 
 
 def audit_rolling_run(*, output_root: Path, config: Mapping[str, Any], data_root: Path) -> dict[str, Any]:
+    """Verify terminal rolling units and the audited configuration of their run.
+
+    Args:
+        output_root: Directory containing the roster, cohorts, and model artifacts.
+        config: Rolling settings including resolved HPO or preset metadata.
+        data_root: Graph-data directory passed to the cutoff provider.
+
+    Returns:
+        Completion and coverage records for each planned target year and model.
+
+    Raises:
+        ArtifactError: If run identity, stored artifacts, or terminal coverage fail validation.
+    """
+    # 1. Bind the audit to the execution roster and validate each cohort.
     engine, units = _engine(config, output_root=output_root, data_root=data_root)
     roster = _write_or_validate_roster(output_root, units, effective_selection=config.get("effective_selection"))
     records: list[dict[str, Any]] = []
@@ -280,6 +294,7 @@ def audit_rolling_run(*, output_root: Path, config: Mapping[str, Any], data_root
                 str(cohort["truth_snapshot_sha256"]),
             )
         cohorts[target_year] = cohort
+    # 2. Verify each terminal artifact against the model year and effective settings.
     for unit in units:
         metadata_path, _, _ = engine._unit_paths(unit)
         identity = f"{_model_id(unit)}:target{unit.target_year}"
@@ -324,6 +339,7 @@ def audit_rolling_run(*, output_root: Path, config: Mapping[str, Any], data_root
         records.append({"identity": identity, "status": status, "unit_path": str(metadata_path)})
         if status not in TERMINAL_STATUSES:
             incomplete.append(identity)
+    # 3. Publish the completion inventory, including any units still pending.
     result = {
         "schema_version": "methodology_v2_rolling_completion_audit_v1",
         "planned_unit_count": len(roster["units"]),
@@ -560,6 +576,18 @@ def finalize_rolling_run(*, output_root: Path, config: Mapping[str, Any], data_r
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Run the selected rolling command and return its CLI exit code.
+
+    Args:
+        argv: Optional arguments to parse. Defaults to the process arguments.
+
+    Returns:
+        Zero after the validation, run, audit, or publication succeeds.
+
+    Raises:
+        ArtifactError: If the selected command fails its experiment contract.
+    """
+    # 1. Resolve the caller's configuration, graph root, and output directory.
     parser = argparse.ArgumentParser(description="Canonical repository-owned rolling evaluation")
     parser.add_argument("command", choices=("validate", "dry-run", "run", "audit", "finalize"))
     parser.add_argument("--config", required=True, type=Path)
@@ -576,6 +604,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     output_root = (arguments.output_root or Path(config.get("output_root", "Results/rolling"))).expanduser().resolve()
     data_root = (arguments.data_root or Path(config.get("data_root", "Code/Graph_data"))).expanduser().resolve()
     engine, units = _engine(config, output_root=output_root, data_root=data_root)
+    # 2. Validate or dispatch against that same resolved run contract.
     if arguments.command in {"validate", "dry-run"}:
         from Training.preflight import validate_canonical_preflight
 

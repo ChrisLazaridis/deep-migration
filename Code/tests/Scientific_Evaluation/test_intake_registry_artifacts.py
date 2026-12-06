@@ -224,6 +224,7 @@ def _base_entry(identity, *, owner: str) -> dict:
 
 
 def _full_registry_entries():
+    """Build a complete registry fixture with structural knockout lineage."""
     comparisons = [
         _base_entry(identity, owner="plan3")
         for identity in comparison_identities()
@@ -274,13 +275,27 @@ def _full_registry_entries():
             "teacher_ledger_hash",
         ):
             entry[field] = parent[field]
+        pairing_lineage_id = sha256_json(
+            {
+                "parent_pairing_lineage_id": parent["pairing_lineage_id"],
+                "parent_model_identity": parent["model_identity"],
+                "representation_knockout_component": tower,
+                "initial_student_state_hash": parent["initial_student_state_hash"],
+            }
+        )
         entry.update(
             {
                 "ablation_included": True,
                 "parent_condition": parent_condition,
                 "parent_model_identity": parent["model_identity"],
                 "representation_knockout_component": tower,
-                "masked_tower_state_hash": "0" * 64,
+                "representation_knockout_semantics": "tower_absent_from_model",
+                "active_towers": [
+                    family for family in ("tower_a", "tower_b", "tower_c")
+                    if family != tower
+                ],
+                "parent_pairing_lineage_id": parent["pairing_lineage_id"],
+                "pairing_lineage_id": pairing_lineage_id,
                 "ablation_pairing_lineage_id": sha256_json(
                     {
                         "parent_pairing_lineage_id": parent[
@@ -288,6 +303,10 @@ def _full_registry_entries():
                         ],
                         "parent_model_identity": parent["model_identity"],
                         "representation_knockout_component": tower,
+                        "ablation_pairing_lineage_id": pairing_lineage_id,
+                        "initial_student_state_hash": parent[
+                            "initial_student_state_hash"
+                        ],
                     }
                 ),
             }

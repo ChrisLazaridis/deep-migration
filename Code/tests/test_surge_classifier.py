@@ -152,6 +152,7 @@ def test_surge_grid_selects_lowest_c_on_ties(monkeypatch: pytest.MonkeyPatch) ->
         """Tiny single-open scoring gate for expanding-fold selection."""
 
         def __init__(self) -> None:
+            """Start with sealed synthetic validation truth."""
             self.reveal_count = 0
 
         def open_after_prediction(self, prediction: Any) -> Any:
