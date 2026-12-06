@@ -55,6 +55,8 @@ from project_paths import configured_temporary_root
 
 
 def default_configuration(study_key: str) -> dict[str, Any]:
+    """Return the bounded fixture configuration for a registered study family."""
+    # 1. Keep the fixture values independent of the experiment's fixed preset.
     defaults = {
         "tower_a": {"hidden_dim": 64, "output_dim": 16, "gat_heads": 4, "layers": 2, "dropout": 0.1, "residual_alpha": 0.15, "projector_dim": 128, "lr": 1e-3, "weight_decay": 1e-6, "augmentation_noise": 0.1, "edge_dropout": 0.1, "vicreg_similarity": 25.0, "vicreg_variance": 25.0, "vicreg_covariance": 1.0, "gradient_clip_norm": 1.0},
         "tower_b": {"economic_hidden_dim": 4, "conflict_hidden_dim": 4, "social_hidden_dim": 4, "sequence_length": 3, "dropout": 0.1, "lr": 1e-3, "weight_decay": 1e-6, "batch_size": 2048, "gradient_clip_norm": 1.0},
@@ -63,8 +65,15 @@ def default_configuration(study_key: str) -> dict[str, Any]:
         "minakawa_mlp_paper": {"encoder_layers": 1, "embedding_dim": 4, "hidden_width": 16, "learning_rate": 1e-3, "weight_decay": 1e-6, "dropout": 0.1, "feature_lag": 1, "mlp_depth": 3, "encoder_activation": "relu"},
         "minakawa_mlp_rich": {"encoder_layers": 1, "embedding_dim": 8, "hidden_width": 32, "learning_rate": 1e-3, "weight_decay": 1e-6, "dropout": 0.1, "feature_lag": 1, "mlp_depth": 3, "encoder_activation": "relu"},
         "random_forest": {"n_estimators": 1000, "criterion": "squared_error", "bootstrap": True, "max_depth": 8, "min_samples_leaf": 1, "min_samples_split": 2, "max_features": 1.0, "max_samples": 1.0},
-        "fusion": {"gate_width": 8, "head_geometry": "64x32", "head_1": 64, "head_2": 32, "head_dropout": 0.1, "weight_decay": 1e-6, "cagrad_alpha": 0.4, "entropy_coefficient": 0.01, "auxiliary_absolute_log_coefficient": 0.1, "burn_in_epochs": 25, "kd_coefficient": 0.3, "tower_a_lr": 1e-4, "tower_b_lr": 1e-4, "tower_c_lr": 1e-4, "fusion_lr": 1e-3, "beta_max": 0.2, "condition": "rolling"},
+        "fusion": {
+            "head_geometry": "64x32", "head_dropout": 0.1,
+            "weight_decay": 1e-6, "cagrad_alpha": 0.4,
+            "auxiliary_absolute_log_coefficient": 0.1, "burn_in_epochs": 25,
+            "kd_coefficient": 0.3, "tower_a_lr": 1e-4, "tower_b_lr": 1e-4,
+            "tower_c_lr": 1e-4, "fusion_lr": 1e-3, "condition": "rolling",
+        },
     }
+    # 2. Derive head widths through the same normalization used by the studies.
     if study_key not in defaults:
         raise KeyError(study_key)
     values = dict(defaults[study_key])
@@ -1309,7 +1318,25 @@ def run_joint_fusion_study(
     device: str = "cpu",
     device_record: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Run persistent repository-owned paired Fusion HPO."""
+    """Run persistent paired HPO for concatenation Fusion.
+
+    Args:
+        protocol_run_id: The immutable Plan-1 run identifier.
+        protocol_root: Root containing validated prerequisite selections.
+        output_root: The same protocol root used for study outputs.
+        graph_dir: Directory containing the scoped model data.
+        teacher_ledger: Causal Random Forest predictions for distillation.
+        node_universe_hash: Required provenance identifier for the node universe.
+        device: Runtime device requested for the study.
+        device_record: Optional existing device resolution to check.
+
+    Returns:
+        The persisted Fusion selection and study result information.
+
+    Raises:
+        ArtifactError: If provenance, device, candidates, or study state is invalid.
+    """
+    # 1. Resolve device, prerequisite selections, and development data.
     from Scientific_Protocol.teacher_ledger import validate_teacher_ledger
     from Tuning.search_spaces import suggest_fusion_parameters
     verified_device = resolve_execution_device("fusion", device)
@@ -1604,11 +1631,11 @@ def run_joint_fusion_study(
             distill_bootstrap_provenance=condition_values["rf_distill"][2],
             shared_parameter_count=complexity_by_candidate[trial_id]["total"],
             tie_tuple=(
-                int(config["gate_width"]), int(config["head_1"]),
-                int(config["head_2"]), int(trial.number),
+                int(config["head_1"]), int(config["head_2"]), int(trial.number),
             ),
             pairing=pairing_by_candidate[trial_id][0]["pairing"],
         ))
+    # 3. Select the confirmed configuration and publish its fixed budgets.
     selection = select_fusion_candidate(candidates)
     selected_id = selection["selected_candidate_id"]
     selected_trial = by_id[selected_id]

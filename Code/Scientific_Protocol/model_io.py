@@ -18,16 +18,15 @@ from .constants import MODEL_INTERFACE_VERSION
 
 
 FINAL_MODEL_SCHEMA = "scientific_final_model_manifest_v1"
-FINAL_FUSION_CHECKPOINT_SCHEMA = "scientific_final_fusion_checkpoint_v1"
+FINAL_FUSION_CHECKPOINT_SCHEMA = "scientific_final_fusion_checkpoint_v2"
 FINAL_FUSION_STATE_COMPONENTS = (
     "tower_a", "tower_b", "tower_c", "fusion_norm_a", "fusion_norm_b",
-    "fusion_norm_c", "tower_a_projection", "beta_logit", "gate", "head",
-    "auxiliary_head",
+    "fusion_norm_c", "head", "auxiliary_head",
 )
 FINAL_FUSION_CHECKPOINT_FIELDS = {
     "schema_version", "model_interface_version", "condition", "seed",
     "tower_bundle_hash", "initial_student_state_hash", "shared_config_hash",
-    "state",
+    "architecture", "active_towers", "state",
 }
 
 
@@ -73,9 +72,16 @@ def _module_state(module: Any) -> dict[str, Any]:
 
 
 def _component_state(model: Any, name: str) -> dict[str, Any]:
+    """Copy one model component into CPU checkpoint state.
+
+    Args:
+        model: Model owning the named component.
+        name: Active tower, normalization, or prediction-head attribute.
+
+    Returns:
+        Mapping of state keys to detached CPU tensors.
+    """
     component = getattr(model, name)
-    if name == "beta_logit":
-        return {"value": _cpu_value(component)}
     return _module_state(component)
 
 
@@ -116,23 +122,37 @@ def _preflight_component_state(
 
 
 def _load_component_state(model: Any, name: str, state: Mapping[str, Any]) -> None:
+    """Strictly load one active module's state into a reconstructed model.
+
+    Args:
+        model: Model receiving the component state.
+        name: Active tower, normalization, or prediction-head attribute.
+        state: Serialized module state mapping.
+
+    Raises:
+        ArtifactError: If the requested component is absent or incompatible.
+    """
     component = getattr(model, name)
-    if name == "beta_logit":
-        value = state.get("value")
-        if value is None or not hasattr(value, "shape"):
-            raise ArtifactError("Fusion beta_logit checkpoint state is malformed.")
-        with torch.no_grad():
-            component.copy_(value.to(device=component.device, dtype=component.dtype))
-        return
     component.load_state_dict(state, strict=True)
 
 
 def extract_fusion_initial_student_state(model: Any) -> dict[str, Any]:
-    """Serialize only shared initial Fusion components; towers live in bundle."""
+    """Serialize the shared initial prediction heads; towers live in the bundle.
+
+    Args:
+        model: Full or structurally ablated concatenation Fusion model.
+
+    Returns:
+        Flattened CPU state for the raw head and, when enabled, the auxiliary
+        prediction head.
+
+    Raises:
+        ArtifactError: If the raw head or enabled auxiliary head is absent.
+    """
     state: dict[str, Any] = {}
-    names = ["head", "auxiliary_head"]
-    if hasattr(model, "gate"):
-        names.insert(0, "gate")
+    names = ["head"]
+    if model.use_auxiliary_mse:
+        names.append("auxiliary_head")
     for name in names:
         module = getattr(model, name, None)
         if module is None:
@@ -158,9 +178,9 @@ def strict_load_fusion_initial_student_state(
     """
     if not isinstance(state, Mapping) or not state:
         raise ArtifactError("Fusion initialization state is missing.")
-    expected_prefixes = {"head", "auxiliary_head"}
-    if hasattr(model, "gate"):
-        expected_prefixes.add("gate")
+    expected_prefixes = {"head"}
+    if model.use_auxiliary_mse:
+        expected_prefixes.add("auxiliary_head")
     actual_prefixes = {str(key).split(".", 1)[0] for key in state}
     if actual_prefixes != expected_prefixes:
         raise ArtifactError(
@@ -203,7 +223,8 @@ def extract_final_fusion_state(
         shared_config_hash: Identity of the selected Fusion configuration.
 
     Returns:
-        CPU checkpoint mapping containing only active model components.
+        CPU checkpoint mapping identifying the plain-concatenation architecture,
+        its ordered active towers, and state for only those active components.
 
     Raises:
         ArtifactError: If model, bundle, or condition identities differ.
@@ -223,6 +244,8 @@ def extract_final_fusion_state(
         "tower_bundle_hash": bundle_hash,
         "initial_student_state_hash": str(initial_student_state_hash),
         "shared_config_hash": str(shared_config_hash),
+        "architecture": "plain_concatenation",
+        "active_towers": list(model.active_towers),
         "state": {
             name: _component_state(model, name)
             for name in model.fusion_state_components
@@ -241,7 +264,7 @@ def validate_final_fusion_checkpoint(
     shared_config_hash: str | None = None,
     expected_components: tuple[str, ...] = FINAL_FUSION_STATE_COMPONENTS,
 ) -> dict[str, Any]:
-    """Validate checkpoint metadata and its active component inventory.
+    """Validate concat checkpoint metadata and its active component inventory.
 
     Args:
         checkpoint: Serialized Fusion checkpoint mapping.
@@ -256,7 +279,8 @@ def validate_final_fusion_checkpoint(
         Validated checkpoint mapping.
 
     Raises:
-        ArtifactError: If fields, component inventory, or identities differ.
+        ArtifactError: If fields, architecture, active towers, components, or
+            identities differ.
     """
     value = dict(checkpoint)
     if set(value) != FINAL_FUSION_CHECKPOINT_FIELDS:
@@ -271,6 +295,14 @@ def validate_final_fusion_checkpoint(
     state = value.get("state")
     if not isinstance(state, Mapping) or set(state) != set(expected_components):
         raise ArtifactError("Fusion checkpoint component inventory mismatch.")
+    expected_towers = tuple(
+        name for name in ("tower_a", "tower_b", "tower_c")
+        if name in expected_components
+    )
+    if value.get("architecture") != "plain_concatenation":
+        raise ArtifactError("Fusion checkpoint architecture is incompatible.")
+    if tuple(value.get("active_towers", ())) != expected_towers:
+        raise ArtifactError("Fusion checkpoint active tower inventory mismatch.")
     if any(not isinstance(state[name], Mapping) or not state[name] for name in expected_components):
         raise ArtifactError("Fusion checkpoint has missing/empty component state.")
     expected = {

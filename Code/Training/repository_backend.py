@@ -173,7 +173,18 @@ class RepositoryFinalTrainingBackend:
         self,
         scope: FinalTrainingCapability,
     ) -> dict[str, Any]:
-        """Read-only construction/coverage check for the real final boundary."""
+        """Validate final feature coverage and construct each selected model.
+
+        Args:
+            scope: Final training capability defining the permitted rows.
+
+        Returns:
+            Read-only report with feature contracts, concat geometry, and
+            teacher coverage counts.
+
+        Raises:
+            ArtifactError: If construction, keyed rows or teacher coverage fail.
+        """
         features = self.feature_bundle(scope)
         params_a = self.selected["tower_a"].parameters
         params_b = self.selected["tower_b"].parameters
@@ -265,14 +276,14 @@ class RepositoryFinalTrainingBackend:
             },
             "fusion_geometry": {
                 key: fusion_params[key] for key in (
-                    "gate_width", "head_1", "head_2", "head_dropout",
+                    "head_geometry", "head_1", "head_2", "head_dropout",
                     "tower_a_lr", "tower_b_lr", "tower_c_lr", "fusion_lr",
-                    "beta_max", "weight_decay",
-                    "cagrad_alpha", "entropy_coefficient",
+                    "weight_decay", "cagrad_alpha",
                     "auxiliary_absolute_log_coefficient", "kd_coefficient",
                     "burn_in_epochs",
                 )
             },
+            "fusion_architecture": "plain_concatenation",
             "fusion_row_count": len(key_frame),
             "fusion_row_key_hash": sha256_json(
                 key_frame.astype(int).to_dict(orient="list")

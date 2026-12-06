@@ -11,6 +11,7 @@ from Tuning.orchestration import run_bounded_smoke
     "minakawa_mlp_paper", "minakawa_mlp_rich", "random_forest", "fusion",
 ])
 def test_concrete_adapter_bounded_smoke(study_key, tmp_path):
+    """The concrete family adapter completes its bounded test-only run."""
     result = run_bounded_smoke(study_key, output_root=tmp_path)
     assert result["production_eligible"] is False
     assert result["test_accessed"] is False
@@ -18,7 +19,7 @@ def test_concrete_adapter_bounded_smoke(study_key, tmp_path):
     assert not (tmp_path / "COMPLETED.json").exists()
     if study_key == "fusion":
         diagnostics = result["selected_checkpoint_diagnostics"]
-        assert diagnostics["canonical_model_class"].endswith("GravityGatedNet")
+        assert diagnostics["canonical_model_class"].endswith("ConcatFusionNet")
         assert diagnostics["cagrad_invoked"] is True
         assert diagnostics["cagrad_task_count"] == 7
         assert diagnostics["batch_size"] == 4096

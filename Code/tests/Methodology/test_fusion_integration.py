@@ -1,33 +1,34 @@
 from __future__ import annotations
 
-import types
-
 import pytest
 import torch
 from torch_geometric.data import Data
 
 from Scientific_Protocol.methodology_artifacts import ArtifactError
-from Tuning.fusion import score_fusion_candidate, validate_fusion_parameters
+from Tuning.fusion import (
+    FUSION_SEARCH_SPACE,
+    score_fusion_candidate,
+    validate_fusion_parameters,
+)
 from Training.fusion_trainer import (
     FusionTrainer,
     build_fusion_checkpoint,
     states_equal,
 )
+from Tuning.fusion import build_fusion_optimizer
 from Evaluation.resume import validate_checkpoint
-from Models.fusion_parliament import GravityGatedNet
 from test_fusion_residual import _model
 
 
-def _parameters():
+def _parameters() -> dict[str, object]:
+    """Return a complete low-level fixture for both concatenation conditions."""
     return {
-        "gate_width": 8,
         "head_geometry": "64x32",
         "head_1": 64,
         "head_2": 32,
         "head_dropout": 0.1,
         "weight_decay": 1e-6,
         "cagrad_alpha": 0.4,
-        "entropy_coefficient": 0.01,
         "auxiliary_absolute_log_coefficient": 0.1,
         "burn_in_epochs": 25,
         "kd_coefficient": 0.3,
@@ -35,11 +36,16 @@ def _parameters():
         "tower_b_lr": 2e-4,
         "tower_c_lr": 3e-4,
         "fusion_lr": 1e-3,
-        "beta_max": 0.2,
     }
 
 
 def _live_batch():
+    """Build two graph snapshots and six paired live modality rows.
+
+    Returns:
+        A batch with two Tower A graphs, node and edge histories shaped
+        ``[6, sequence, features]``, and reference features shaped ``[6, 4]``.
+    """
     snapshots = [
         Data(
             x=torch.randn(3, 4),
@@ -73,53 +79,58 @@ def _live_batch():
 
 
 def _live_model():
-    model = _model()
-    model._tower_representations = types.MethodType(
-        GravityGatedNet._tower_representations, model,
-    )
-    return model
+    """Build the shared live-input fixture as a concatenation model."""
+    return _model()
 
 
 def test_live_multi_snapshot_tower_a_receives_downstream_gradient():
+    """Plain concatenation propagates useful gradients through all live towers."""
     torch.manual_seed(17)
     model = _live_model().train()
     trainer = FusionTrainer(model)
     initialization = trainer.build_paired_initialization(
         _parameters(), seed=42, sample_count=1, total_epochs=2,
     )
-    assert initialization.metadata["initial_beta_exact_zero"] is True
+    assert initialization.metadata["sampler_plan_equal"] is True
     first, second = _live_batch(), _live_batch()
-    # Same graph inventory, separate values: first update moves beta, second
-    # proves Tower A is still in the live autograd path.
-    optimizer = __import__("Tuning.fusion", fromlist=["build_fusion_optimizer"]).build_fusion_optimizer(
-        model, _parameters(),
-    )
+    # Separate graph values make each update exercise the direct A/B/C path.
+    optimizer = build_fusion_optimizer(model, _parameters())
     for batch in (first, second):
         optimizer.zero_grad(set_to_none=True)
-        prediction, _, auxiliary = model(batch)
+        prediction, auxiliary = model(batch)
         (prediction.square().mean() + auxiliary.square().mean()).backward()
         optimizer.step()
-    assert float(model.beta_logit.detach()) != 0.0
-    assert model.tower_a.project_in.weight.grad is not None
-    assert torch.count_nonzero(model.tower_a.project_in.weight.grad) > 0
-    assert model.tower_a_projection.weight.grad is not None
-    assert torch.count_nonzero(model.tower_a_projection.weight.grad) > 0
+    for family in model.active_towers:
+        assert any(
+            parameter.grad is not None
+            and torch.count_nonzero(parameter.grad) > 0
+            for parameter in getattr(model, family).parameters()
+        ), family
 
 
-def test_canonical_trainer_records_beta_burn_in_gradient_transition():
+def test_canonical_trainer_records_concatenation_training_contract():
+    """The trainer records finite concatenation epochs and active tower state."""
     trainer = FusionTrainer(_live_model())
     result = trainer.fit(
         config=_parameters(), condition="rolling", train_batches=[_live_batch()],
         validation_batches=None, seed=42, post_burn_in_epochs=1,
     )
-    assert result.history[0]["initial_beta_exact_zero"] is True
-    assert result.history[0]["beta_gradient_seen"] is True
-    assert result.history[-1]["beta_moved"] is True
-    assert result.history[-1]["tower_a_gradient_after_beta"] is True
-    assert result.history[-1]["tower_a_projection_gradient_after_beta"] is True
+    assert result.history[0]["architecture"] == "plain_concatenation"
+    assert result.history[-1]["architecture"] == "plain_concatenation"
+    assert result.history[-1]["active_towers"] == list(result.model.active_towers)
+    assert result.history[-1]["head_input_dim"] == result.model.head_input_dim
+    assert result.history[-1]["gradient_state_finite"] is True
+    assert torch.isfinite(torch.tensor(result.history[-1]["main_huber_loss"]))
+    for family in result.model.active_towers:
+        assert any(
+            parameter.grad is not None
+            and torch.count_nonzero(parameter.grad) > 0
+            for parameter in getattr(result.model, family).parameters()
+        ), family
 
 
 def test_paired_initialization_is_directly_equal_without_hash_identity():
+    """Paired conditions share tensors and sampler plans without hash identity."""
     trainer = FusionTrainer(_live_model())
     initialization = trainer.build_paired_initialization(
         _parameters(), seed=73, sample_count=2, total_epochs=3,
@@ -130,6 +141,7 @@ def test_paired_initialization_is_directly_equal_without_hash_identity():
 
 
 def test_duplicate_or_extra_hpo_coverage_is_rejected():
+    """Fusion candidate scoring rejects duplicate fold/seed coverage and old knobs."""
     row = {
         "fold_id": "f1", "seed": 11, "wape": 0.1,
         "flow_weighted_log_mae": 0.2,
@@ -142,28 +154,36 @@ def test_duplicate_or_extra_hpo_coverage_is_rejected():
             candidate_id="duplicate", rows=[row, dict(row)],
             required_folds=["f1"], required_seeds=[11], complexity=1, trial_order=0,
         )
-    with pytest.raises(ArtifactError, match="lacks"):
-        validate_fusion_parameters({"beta_max": 0.1})
+    assert {"gate_width", "beta_max", "entropy_coefficient"}.isdisjoint(FUSION_SEARCH_SPACE)
+    for retired in ("gate_width", "beta_max", "entropy_coefficient"):
+        with pytest.raises(ArtifactError, match="Retired Fusion parameters"):
+            validate_fusion_parameters({**_parameters(), retired: 0.1})
 
 
-def test_v2_checkpoint_contains_full_fusion_state_and_rejects_wrong_structure(tmp_path):
+def test_concat_checkpoint_tracks_active_architecture_and_rejects_wrong_structure(tmp_path):
+    """Concat checkpoints store active architecture state and reject gate state."""
     model = _live_model()
     checkpoint = build_fusion_checkpoint(
         model, condition="rolling", seed=101, target_year=2020,
         cutoff_year=2019, selected_config_name="fusion_rolling",
         configuration=_parameters(),
     )
+    assert checkpoint["architecture"] == "plain_concatenation"
+    assert checkpoint["active_towers"] == ["tower_a", "tower_b", "tower_c"]
+    assert checkpoint["head_input_dim"] == model.head_input_dim
     path = tmp_path / "fusion.pt"
     torch.save(checkpoint, path)
     state = validate_checkpoint(
-        path, model=model, expected_schema="methodology_v2_fusion_checkpoint_v1",
+        path, model=model, expected_schema="methodology_v2_fusion_checkpoint_v2",
         expected_identity={
             "family": "fusion", "condition": "rolling", "seed": 101,
             "target_year": 2020, "cutoff_year": 2019,
             "selected_config_name": "fusion_rolling", "configuration": _parameters(),
         },
     )
-    assert "tower_a_projection.weight" in state
+    assert "tower_a.project_in.weight" in state
+    assert all("gate" not in key and "beta_logit" not in key for key in state)
+    assert all("tower_a_projection" not in key for key in state)
     broken = dict(checkpoint)
     broken["state_dict"] = {"gate.bad": torch.ones(1)}
     torch.save(broken, path)

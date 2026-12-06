@@ -134,12 +134,12 @@ def test_bounded_actual_optuna_repository_hpo_smoke(tmp_path: Path) -> None:
         ),
     }
     fusion_parameters = {
-        "gate_width": 8, "head_geometry": "64x32", "head_1": 64, "head_2": 32,
+        "head_geometry": "64x32", "head_1": 64, "head_2": 32,
         "head_dropout": 0.1, "weight_decay": 1e-6, "cagrad_alpha": 0.4,
-        "entropy_coefficient": 0.01, "auxiliary_absolute_log_coefficient": 0.1,
+        "auxiliary_absolute_log_coefficient": 0.1,
         "burn_in_epochs": 25, "kd_coefficient": 0.3,
         "tower_a_lr": 1e-4, "tower_b_lr": 1e-4, "tower_c_lr": 1e-4,
-        "fusion_lr": 1e-3, "beta_max": 0.2, "condition": "rolling",
+        "fusion_lr": 1e-3,
     }
     fusion_study = optuna.create_study(
         study_name="bounded_fusion", direction="minimize",
@@ -149,9 +149,17 @@ def test_bounded_actual_optuna_repository_hpo_smoke(tmp_path: Path) -> None:
     fusion_payloads = _payloads(provider, phase="confirmation")
 
     def fusion_objective(trial):
+        """Run one fixed valid concatenation candidate through paired fits.
+
+        Args:
+            trial: Optuna trial sampling the fixed smoke head geometry.
+
+        Returns:
+            Mean point score across the rolling and RF distillation conditions.
+        """
         # Optuna owns the candidate; the test fixes the chosen valid point only
         # to keep this smoke bounded while still executing the real paired runner.
-        trial.suggest_categorical("gate_width", [8])
+        trial.suggest_categorical("head_geometry", ["64x32"])
         parameters = dict(fusion_parameters)
         result = repository_paired_fusion_runner(
             family="fusion", condition="rolling", parameters=parameters, seed=11,

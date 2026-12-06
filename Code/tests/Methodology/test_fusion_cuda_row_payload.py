@@ -1,28 +1,24 @@
 from __future__ import annotations
 
-import types
-
 import numpy as np
 import pytest
 import torch
 from torch_geometric.data import Data
 
-from Models.fusion_parliament import GravityGatedNet
 from Scientific_Protocol.methodology_artifacts import ArtifactError
 from Training.fusion_trainer import FusionTrainer, _move_value, _row_batch
 from test_fusion_residual import _model
 
 
 def _parameters() -> dict[str, object]:
+    """Return complete low-level settings for both Fusion conditions."""
     return {
-        "gate_width": 8,
         "head_geometry": "64x32",
         "head_1": 64,
         "head_2": 32,
         "head_dropout": 0.1,
         "weight_decay": 1e-6,
         "cagrad_alpha": 0.4,
-        "entropy_coefficient": 0.01,
         "auxiliary_absolute_log_coefficient": 0.1,
         "burn_in_epochs": 25,
         "kd_coefficient": 0.3,
@@ -30,16 +26,12 @@ def _parameters() -> dict[str, object]:
         "tower_b_lr": 2e-4,
         "tower_c_lr": 3e-4,
         "fusion_lr": 1e-3,
-        "beta_max": 0.2,
     }
 
 
 def _live_model():
-    model = _model()
-    model._tower_representations = types.MethodType(
-        GravityGatedNet._tower_representations, model,
-    )
-    return model
+    """Build a live-input concatenation model for trainer payload checks."""
+    return _model()
 
 
 def _row_payload(device: torch.device, *, teacher: bool) -> dict[str, object]:
@@ -106,6 +98,7 @@ def test_row_batch_and_paired_universe_accept_cpu_torch_rows():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for this regression")
 def test_cuda_row_payload_runs_fit_and_both_paired_conditions():
+    """Managed CUDA rows train plain concatenation under both conditions."""
     device = torch.device("cuda:0")
     assert torch.cuda.is_available()
     assert torch.cuda.current_device() == 0
@@ -128,7 +121,8 @@ def test_cuda_row_payload_runs_fit_and_both_paired_conditions():
         validation_batches=None, seed=42, post_burn_in_epochs=1,
         checkpoint_epochs=(1,),
     )
-    assert direct.history[-1]["beta_gradient_seen"] is True
+    assert direct.history[-1]["architecture"] == "plain_concatenation"
+    assert direct.history[-1]["active_towers"] == ["tower_a", "tower_b", "tower_c"]
     assert direct.checkpoints
 
     outcomes, _ = trainer.fit_paired_condition_outcomes(
@@ -139,5 +133,5 @@ def test_cuda_row_payload_runs_fit_and_both_paired_conditions():
     )
     assert outcomes["rolling"]["status"] == "completed"
     assert outcomes["rf_distill"]["status"] == "completed"
-    assert outcomes["rolling"]["result"].history[-1]["beta_gradient_seen"] is True
-    assert outcomes["rf_distill"]["result"].history[-1]["beta_gradient_seen"] is True
+    assert outcomes["rolling"]["result"].history[-1]["architecture"] == "plain_concatenation"
+    assert outcomes["rf_distill"]["result"].history[-1]["architecture"] == "plain_concatenation"

@@ -93,13 +93,12 @@ PARAMETERS = {
         "variance_weight": 0.5, "covariance_weight": 0.5,
     },
     "fusion_shared": {
-        "gate_width": 8, "head_geometry": "64x32", "head_dropout": 0.1,
+        "head_geometry": "64x32", "head_dropout": 0.1,
         "weight_decay": 1e-7, "cagrad_alpha": 0.2,
-        "entropy_coefficient": 0.0,
         "auxiliary_absolute_log_coefficient": 0.03,
         "burn_in_epochs": 25, "kd_coefficient": 0.1,
         "tower_a_lr": 1e-5, "tower_b_lr": 1e-5,
-        "tower_c_lr": 1e-5, "fusion_lr": 3e-4, "beta_max": 0.1,
+        "tower_c_lr": 1e-5, "fusion_lr": 3e-4,
     },
     "random_forest": {
         "n_estimators": 1000, "criterion": "squared_error", "bootstrap": True,
@@ -548,6 +547,11 @@ def _materialized(features: FinalFeatureBundle):
 
 
 def test_canonical_fusion_replays_plans_and_invokes_seven_eight_task_cagrad(tmp_path):
+    """Final fits share replay plans and preserve seven/eight CAGrad tasks.
+
+    Args:
+        tmp_path: Temporary artifact directory for checkpoints and manifests.
+    """
     features, _ = _features()
     selected = _selected("fusion_shared")
     bundle = _materialized(features)
@@ -603,7 +607,7 @@ def test_canonical_fusion_replays_plans_and_invokes_seven_eight_task_cagrad(tmp_
     ]
     assert rolling.checkpoint_sha256 != distill.checkpoint_sha256
     assert rolling.manifest["fusion_checkpoint_schema"] == (
-        "scientific_final_fusion_checkpoint_v1"
+        "scientific_final_fusion_checkpoint_v2"
     )
     assert rolling.manifest["condition_reference_semantics"] == (
         "rolling_five_year_reference_log"
@@ -702,7 +706,8 @@ def _fusion_batch(rows, probability, count=8):
     return batch
 
 
-def test_explicit_fusion_checkpoint_roundtrip_omits_tower_a_and_rejects_raw():
+def test_explicit_concat_checkpoint_preserves_initialized_tower_a_and_rejects_raw():
+    """Concat checkpoint roundtrips changed heads/norms and preserves Tower A."""
     features, _ = _features()
     selected = _selected("fusion_shared")
     bundle = _materialized(features)
@@ -718,7 +723,8 @@ def test_explicit_fusion_checkpoint_roundtrip_omits_tower_a_and_rejects_raw():
     strict_load_fusion_initial_student_state(model, initialization["state"])
     with torch.no_grad():
         for module in (
-            model.gate, model.head, model.auxiliary_head,
+            model.fusion_norm_a, model.fusion_norm_b, model.fusion_norm_c,
+            model.head, model.auxiliary_head,
             model.tower_b, model.tower_c,
         ):
             for parameter in module.parameters():
@@ -748,7 +754,10 @@ def test_explicit_fusion_checkpoint_roundtrip_omits_tower_a_and_rejects_raw():
         expected = model(batch)[0]
         actual = fresh(batch)[0]
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-    for name in ("gate", "head", "auxiliary_head", "tower_b", "tower_c"):
+    for name in (
+        "fusion_norm_a", "fusion_norm_b", "fusion_norm_c",
+        "head", "auxiliary_head", "tower_b", "tower_c",
+    ):
         for key, value in getattr(model, name).state_dict().items():
             torch.testing.assert_close(
                 getattr(fresh, name).state_dict()[key], value, rtol=0, atol=0,
@@ -795,6 +804,11 @@ def test_explicit_fusion_checkpoint_roundtrip_omits_tower_a_and_rejects_raw():
 
 
 def _registry_entries():
+    """Build synthetic registry rows for final model families and seeds.
+
+    Returns:
+        Test-only comparison and Fusion registry entries.
+    """
     entries = []
     for seed in FINAL_REPORTING_SEEDS:
         for family in ("tower_a", "tower_b", "tower_c"):
@@ -843,7 +857,7 @@ def _registry_entries():
             "sampler_plan_sha256": f"sampler-file-{seed}",
             "randomness_plan_path": f"fusion_initialization/{seed}/randomness_plan.json",
             "randomness_plan_sha256": f"randomness-file-{seed}",
-            "fusion_checkpoint_schema": "scientific_final_fusion_checkpoint_v1",
+            "fusion_checkpoint_schema": "scientific_final_fusion_checkpoint_v2",
             "condition_reference_semantics": "rolling_five_year_reference_log",
             "training_history_path": f"training_logs/fusion/rolling/{seed}/history.jsonl",
             "training_history_sha256": f"history-fusion-{seed}",

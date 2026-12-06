@@ -3,11 +3,10 @@ fusion_parliament.py
 -----------------------
 The "Parliament of Models" Fusion Architecture for Temporal Migration Network Prediction.
 Key Features:
-1. Modular design with three distinct towers (A, B, C) for different data modalities
-2. A learnable gating mechanism that dynamically weighs the contributions of each tower.
-3. A fusion head that combines gated outputs with a four-slot rolling reference.
-4. Entropy regularization on the gating weights to encourage diverse expert utilization.
-5. Explicit TowerStateBundle construction with no global checkpoint fallback.
+1. Three distinct towers (A, B, C) for different data modalities.
+2. Active normalized tower outputs concatenate in A/B/C order.
+3. Prediction heads append the four-slot rolling reference.
+4. Explicit TowerStateBundle construction with no global checkpoint fallback.
 """
 
 import math
@@ -235,12 +234,26 @@ class ValidationMetricAccumulator:
         }
 
 
-class GravityGatedNet(nn.Module):
+class ConcatFusionNet(nn.Module):
+    """Predict flow changes from active normalized tower concatenation.
+
+    The model registers only the towers retained by ``representation_knockout``.
+    Their normalized representations join in A/B/C order, then four rolling
+    reference features are appended before the raw and optional auxiliary heads.
+
+    Attributes:
+        active_towers: Registered tower names, ordered A/B/C.
+        tower_dims: Representation width for each active tower.
+        total_raw: Sum of active representation widths.
+        head_input_dim: Head input width, ``total_raw + 4``.
+        use_auxiliary_mse: Whether the auxiliary absolute-flow head exists.
+        representation_knockout: Tower B/C excluded from this model, if any.
+    """
+
     def __init__(
         self,
         factory_data,
         device,
-        gate_layers=[64],
         head_layers=[128, 64],
         head_dropout=0.3,
         init_weight=0.01,
@@ -251,29 +264,36 @@ class GravityGatedNet(nn.Module):
         tower_initialization=None,
         tower_bundle=None,
         representation_knockout=None,
-        beta_max: float = 0.10,
         allow_detached_tower_a: bool = False,
     ):
-        """Build the selected active towers and their Fusion prediction heads.
+        """Build active towers with plain concatenation and two prediction heads.
 
         Args:
-            factory_data: Feature shapes for towers A, B and C.
-            device: Device used by Tower A's graph encoder.
-            gate_layers: Hidden widths for the full-model B/C attention gate.
-            head_layers: Hidden widths for the shock and auxiliary heads.
-            head_dropout: Dropout probability in both prediction heads.
-            init_weight: Constant final-layer weight, with Xavier used at zero.
-            init_bias: Retained legacy argument for the public constructor.
-            variant: ``rolling`` or ``rf_distill`` training condition.
-            use_auxiliary_mse: Whether to construct the auxiliary log-flow head.
-            tower_initialization: Selected states for the active towers.
-            tower_bundle: Legacy bundle accepted by fixture builders.
-            representation_knockout: Tower B or C excluded from the model.
-            beta_max: Maximum norm-bounded Tower A residual contribution.
+            factory_data: Feature bundle used to infer widths. Tower A has graph
+                node features [nodes, features] and edge attributes
+                [edges, edge_features]; Tower B histories are [nodes, sequence,
+                features]; Tower C feature arrays end in their feature width.
+            device: Device on which Tower A's graph encoder is initialized.
+            head_layers: Hidden widths used by both heads.
+            head_dropout: Dropout probability used by both heads.
+            init_weight: Final-layer constant; zero selects Xavier initialization.
+            init_bias: Retained legacy constructor value; output bias is initialized
+                from the existing normal distribution.
+            variant: Training condition, ``rolling`` or ``rf_distill``.
+            use_auxiliary_mse: Whether to build the auxiliary log-flow head.
+            tower_initialization: Selected states for towers included in the model.
+            tower_bundle: Legacy initialization bundle accepted by fixture builders.
+            representation_knockout: Tower B or C omitted from this model.
             allow_detached_tower_a: Whether legacy validation rows may use cached A.
 
+        Attributes:
+            active_towers: Tower names retained in A/B/C order.
+            tower_dims: Width of each retained raw representation.
+            total_raw: Total width of all retained representations.
+            head_input_dim: Concatenated representation width plus four references.
+
         Raises:
-            ValueError: If tower initialization, variant, or knockout is invalid.
+            ValueError: If the variant, initialization or knockout is invalid.
         """
         super().__init__()
         self.variant = variant
@@ -289,7 +309,6 @@ class GravityGatedNet(nn.Module):
         self.allow_detached_tower_a = bool(allow_detached_tower_a)
         self.explicit_tower_bundle_hash = None
         self._last_representation_knockout_diagnostic_tensors = None
-        self._last_residual_diagnostic_tensors = None
         if tower_initialization is not None and tower_bundle is not None:
             raise ValueError("Fusion received both structural and legacy Tower initialization.")
         if tower_initialization is None and tower_bundle is not None:
@@ -389,10 +408,6 @@ class GravityGatedNet(nn.Module):
         if config_c is not None:
             self.tower_dims["tower_c"] = c_hidden
         self.total_raw = sum(self.tower_dims.values())
-        self.bc_raw = sum(
-            self.tower_dims[family]
-            for family in ("tower_b", "tower_c") if family in self.tower_dims
-        )
 
         # 3. Normalize only representations that exist in this fit.
         self.fusion_norm_a = nn.LayerNorm(dim_a_raw, elementwise_affine=True)
@@ -401,33 +416,11 @@ class GravityGatedNet(nn.Module):
         if config_c is not None:
             self.fusion_norm_c = nn.LayerNorm(self.tower_dims["tower_c"], elementwise_affine=True)
 
-        # 4. A single B/C survivor needs no attention module.
-        if "tower_b" in self.tower_dims and "tower_c" in self.tower_dims:
-            gate_modules = [nn.BatchNorm1d(self.bc_raw)]
-            curr_dim = self.bc_raw
-            for h_dim in gate_layers:
-                gate_modules.extend([nn.Linear(curr_dim, h_dim), nn.ReLU()])
-                curr_dim = h_dim
-            gate_modules.append(nn.Linear(curr_dim, 2))
-            self.gate = nn.Sequential(*gate_modules)
-
-        # A can alter only this norm-bounded correction.  A bias would create a
-        # hidden path through an A knockout, so the declared projection is bias-free.
-        self.tower_a_projection = nn.Linear(dim_a_raw, self.bc_raw, bias=False)
-        self.beta_logit = nn.Parameter(torch.zeros((), dtype=torch.float32))
-        self.beta_max = 0.10
-        self.set_beta_max(beta_max)
-        self.residual_eps = 1e-12
-
-        # 5. Keep Tower A's bounded residual and size both heads dynamically.
-        # Keep four slots to preserve locked checkpoint geometry. Both active
-        # conditions supply their deterministic rolling reference as
-        # [Mean, 0, Mean, Mean], keeping checkpoint shapes compatible while
-        # making the residual reference visible to the head.
-        head_input_dim = self.bc_raw + 4
+        # 4. Concatenate every active normalized representation in stable A/B/C order.
+        self.head_input_dim = self.total_raw + 4
 
         head_modules = []
-        curr_dim = head_input_dim
+        curr_dim = self.head_input_dim
         for h_dim in head_layers:
             head_modules.extend([
                 nn.Linear(curr_dim, h_dim),
@@ -439,17 +432,17 @@ class GravityGatedNet(nn.Module):
         head_modules.append(nn.Linear(curr_dim, 1))
         self.head = nn.Sequential(*head_modules)
 
-        # Final Projection Initialization
+        # Initialize the output layer without changing the configured head shape.
         if init_weight == 0.0:
             nn.init.xavier_uniform_(self.head[-1].weight, gain=1.0)  # ← change from 0.01
         else:
             nn.init.constant_(self.head[-1].weight, init_weight)
         nn.init.normal_(self.head[-1].bias, mean=0.0, std=0.1)
 
-        # --- 4. AUXILIARY HEAD (Optional, for Absolute Log Flow Prediction) ---
+        # 5. Keep the optional absolute-flow head on the same representation.
         if self.use_auxiliary_mse:
             aux_modules = []
-            curr_dim = head_input_dim
+            curr_dim = self.head_input_dim
             for h_dim in head_layers:
                 aux_modules.extend([
                     nn.Linear(curr_dim, h_dim),
@@ -470,14 +463,12 @@ class GravityGatedNet(nn.Module):
 
     @property
     def fusion_state_components(self) -> tuple[str, ...]:
-        """Return the model's present modules and scalar state components."""
+        """Return the active modules included in this model's checkpoint."""
         names = [
             *self.active_towers,
             *(f"fusion_norm_{family[-1]}" for family in self.active_towers),
         ]
-        if hasattr(self, "gate"):
-            names.append("gate")
-        names.extend(("tower_a_projection", "beta_logit", "head"))
+        names.append("head")
         if self.use_auxiliary_mse:
             names.append("auxiliary_head")
         return tuple(names)
@@ -598,57 +589,17 @@ class GravityGatedNet(nn.Module):
             representations["tower_c"] = h_c  # [batch_size, tower_c_width]
         return representations
 
-    def set_beta_max(self, value: float) -> None:
-        value = float(value)
-        if value not in {0.05, 0.10, 0.20, 0.50}:
-            raise ValueError("Fusion beta_max must be one of 0.05, 0.10, 0.20, 0.50.")
-        self.beta_max = value
-
     def representation_knockout_contract(self) -> dict[str, object]:
-        """Return the active Tower set and structural knockout contract."""
+        """Describe which tower outputs exist in this structural fit."""
         return {
             "component": self.representation_knockout,
             "active_towers": list(self.active_towers),
             "removed_from_model": self.representation_knockout is not None,
         }
 
-    def _residual_diagnostic_tensors(self) -> dict[str, torch.Tensor]:
-        record = self._last_residual_diagnostic_tensors
-        if not isinstance(record, Mapping):
-            raise ValueError("Fusion has no residual diagnostic from this epoch.")
-        contribution_ratio = record["contribution_ratio"]
-        return {
-            "beta": record["beta"],
-            "mean_contribution_ratio": contribution_ratio.mean(),
-            "median_contribution_ratio": contribution_ratio.median(),
-            "p95_contribution_ratio": torch.quantile(contribution_ratio, 0.95),
-            "max_contribution_ratio": contribution_ratio.max(),
-        }
-
-    @property
-    def last_residual_diagnostics(self) -> dict[str, float] | None:
-        if self._last_residual_diagnostic_tensors is None:
-            return None
-        tensors = self._residual_diagnostic_tensors()
-        values = torch.stack([
-            tensors["beta"],
-            tensors["mean_contribution_ratio"],
-            tensors["median_contribution_ratio"],
-            tensors["p95_contribution_ratio"],
-            tensors["max_contribution_ratio"],
-        ]).detach().cpu().tolist()
-        return {
-            "beta_max": float(self.beta_max),
-            "beta": float(values[0]),
-            "mean_contribution_ratio": float(values[1]),
-            "median_contribution_ratio": float(values[2]),
-            "p95_contribution_ratio": float(values[3]),
-            "max_contribution_ratio": float(values[4]),
-        }
-
     @property
     def last_representation_knockout_diagnostics(self) -> dict[str, object] | None:
-        """Describe active output shapes and confirm the disabled tower is absent."""
+        """Describe the concat width and confirm disabled outputs are absent."""
         record = self._last_representation_knockout_diagnostic_tensors
         if not isinstance(record, Mapping):
             return None
@@ -656,135 +607,96 @@ class GravityGatedNet(nn.Module):
         after = record["after"]
         return {
             **self.representation_knockout_contract(),
+            "architecture": "plain_concatenation",
+            "head_input_dim": self.head_input_dim,
             "shapes_before": {name: tuple(value.shape) for name, value in before.items()},
             "shapes_after": {name: tuple(value.shape) for name, value in after.items()},
             "inactive_tower_has_representation": self.representation_knockout in after,
         }
 
     def _fusion_components(self, batch_data, tower_scales=None):
-        """Construct active B/C fusion and the bounded Tower A residual.
+        """Normalize and concatenate active tower representations.
 
         Args:
-            batch_data: Live inputs consumed by the active towers.
-            tower_scales: Optional scales in A/B/C order for active outputs.
+            batch_data: Live inputs consumed by active towers.
+            tower_scales: Optional numeric scales in active A/B/C order.
 
         Returns:
-            Fusion tensors including the fused representation [batch_size,
-            active_backbone_width], optional gate weights [batch_size, 2],
-            and residual diagnostics.
+            Mapping with the fused tensor [batch_size, sum_active_width] and
+            normalized per-tower tensors [batch_size, tower_width].
 
         Raises:
-            ValueError: If an optional scale inventory is malformed.
-            AssertionError: If the Tower A contribution exceeds beta_max.
+            ValueError: If the optional scale inventory has the wrong length.
         """
         # 1. Normalize the active outputs without materializing an ablated tower.
         raw = self._tower_representations(batch_data)
         representations = {
             family: getattr(self, f"fusion_norm_{family[-1]}")(value)
             for family, value in raw.items()
-        }
+        }  # [batch_size, tower_width], float32 on each active module's device
         before = dict(representations)
         if tower_scales is not None:
             if len(tower_scales) != len(self.active_towers):
                 raise ValueError("tower_scales must match the active tower inventory.")
             representations = {
-                family: value * float(tower_scales[index])
-                for index, (family, value) in enumerate(representations.items())
-            }
+                family: representations[family] * float(tower_scales[index])
+                for index, family in enumerate(self.active_towers)
+            }  # [batch_size, tower_width] per active tower
 
-        # 2. Gate two available experts or pass the sole expert through directly.
-        backbone = [
-            representations[family]
-            for family in ("tower_b", "tower_c") if family in representations
-        ]
-        weights = None
-        if hasattr(self, "gate"):
-            bc_info = torch.cat(backbone, dim=1)  # [batch_size, tower_b_width + tower_c_width]
-            logits = self.gate(bc_info)  # [batch_size, 2]
-            weights = F.softmax(logits, dim=1)  # [batch_size, 2]
-            h_bc = torch.cat(
-                [backbone[index] * weights[:, index:index + 1] for index in range(2)],
-                dim=1,
-            )  # [batch_size, tower_b_width + tower_c_width]
-        else:
-            h_bc = backbone[0]  # [batch_size, active_backbone_width]
-        a = representations["tower_a"]  # [batch_size, tower_a_width]
-        u_a = self.tower_a_projection(a)
-        u_direction = u_a / (torch.linalg.vector_norm(u_a, dim=1, keepdim=True) + self.residual_eps)
-        beta = self.beta_max * torch.tanh(self.beta_logit)
-        h_bc_norm = torch.linalg.vector_norm(h_bc, dim=1, keepdim=True)
-        delta_a = beta * h_bc_norm * u_direction
-        contribution_ratio = torch.linalg.vector_norm(delta_a, dim=1) / (
-            h_bc_norm.reshape(-1) + self.residual_eps
-        )
-        tolerance = max(1e-6, self.beta_max * 1e-5)
-        if torch.any(contribution_ratio > self.beta_max + tolerance):
-            raise AssertionError("Tower-A residual contribution exceeded beta_max.")
+        # 2. Preserve declared tower order so checkpoint inputs stay deterministic.
+        fused = torch.cat(
+            [representations[family] for family in self.active_towers], dim=1,
+        )  # [batch_size, sum_active_width]
         after = dict(representations)
         self._last_representation_knockout_diagnostic_tensors = {
             "before": {name: value.detach() for name, value in before.items()},
             "after": {name: value.detach() for name, value in after.items()},
         }
-        self._last_residual_diagnostic_tensors = {
-            "beta": beta.detach(),
-            "contribution_ratio": contribution_ratio.detach(),
-        }
         return {
             "boundary_representations": representations,
-            "weights": weights,
-            "h_bc": h_bc,
-            "u_a": u_a,
-            "delta_a": delta_a,
-            "contribution_ratio": contribution_ratio,
-            "beta": beta,
-            "fused": h_bc + delta_a,
+            "fused": fused,
         }
 
     def forward_with_representations(self, batch_data, tower_scales=None):
-        """Return predictions, optional gate weights and active representations.
+        """Return predictions and the normalized representations used by both heads.
 
         Args:
-            batch_data: Batch fields consumed by the active towers.
-            tower_scales: Optional scales in active A/B/C order.
+            batch_data: Active tower inputs plus probabilistic reference features
+                ``prob_feats`` [batch_size, 4], float32 on the model device.
+            tower_scales: Optional scales [num_active_towers], applied in active
+                A/B/C order before concatenation.
 
         Returns:
-            Tuple containing residual prediction [batch_size, 1], optional
-            gate weights [batch_size, 2], optional auxiliary prediction
-            [batch_size, 1], and active representation mapping.
+            With the auxiliary head enabled, returns raw prediction
+            [batch_size, 1], auxiliary prediction [batch_size, 1], and mapping
+            of normalized representations [batch_size, tower_width], all
+            float32 on the model device. Without the auxiliary head, returns raw
+            prediction and the mapping.
         """
         components = self._fusion_components(batch_data, tower_scales=tower_scales)
-        prob_feats = batch_data['prob_feats']
-        head_input = torch.cat([components["fused"], prob_feats], dim=1)  # [batch_size, active_backbone_width + 4]
-        raw_shock = self.head(head_input)
+        prob_feats = batch_data['prob_feats']  # [batch_size, 4]
+        head_input = torch.cat([components["fused"], prob_feats], dim=1)  # [batch_size, head_input_dim]
+        raw_shock = self.head(head_input)  # [batch_size, 1]
         representations = components["boundary_representations"]
         if self.use_auxiliary_mse:
-            aux_pred = self.auxiliary_head(head_input)
-            return raw_shock, components["weights"], aux_pred, representations
-        return raw_shock, components["weights"], representations
+            aux_pred = self.auxiliary_head(head_input)  # [batch_size, 1]
+            return raw_shock, aux_pred, representations  # [B,1], [B,1], {tower: [B,D]}
+        return raw_shock, representations  # [B,1], {tower: [B,D]}
 
     def forward(self, batch_data):
-        """Return the main prediction and any optional gate/auxiliary outputs."""
-        result = self.forward_with_representations(batch_data)
-        if self.use_auxiliary_mse:
-            raw_shock, weights, aux_pred, _ = result
-            return raw_shock, weights, aux_pred
-        raw_shock, weights, _ = result
-        return raw_shock, weights
-
-    def get_attention_entropy(self, weights):
-        """Return mean entropy for a two-expert gate, or zero without a gate.
+        """Return the raw prediction and optional auxiliary log-flow prediction.
 
         Args:
-            weights: Gate probabilities, [batch_size, 2], or None for a
-                structurally single-expert ablation.
+            batch_data: Batch fields consumed by active towers.
 
         Returns:
-            Scalar entropy tensor on the same device as the model.
+            Tuple of raw and auxiliary predictions, each [batch_size, 1], when
+            the auxiliary head is enabled; otherwise a raw prediction tensor
+            [batch_size, 1].
         """
-        if weights is None:
-            # Keep the no-gate entropy scalar attached to autograd; the
-            # structural ablation path still shares the trainer's loss loop.
-            return self.beta_logit * 0.0  # []
-        # H(p) = -sum(p * log(p))
-        entropy = -(weights * torch.log(weights + 1e-9)).sum(dim=1)
-        return entropy.mean()
+        result = self.forward_with_representations(batch_data)
+        if self.use_auxiliary_mse:
+            raw_shock, auxiliary, _ = result
+            return raw_shock, auxiliary  # each [batch_size, 1]
+        raw_shock, _ = result
+        return raw_shock  # [batch_size, 1]

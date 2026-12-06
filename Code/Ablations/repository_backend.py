@@ -180,7 +180,8 @@ class RepositoryKnockoutBackend:
                         or tower in model.active_towers
                         or hasattr(model, tower)
                         or hasattr(model, f"fusion_norm_{tower[-1]}")
-                        or hasattr(model, "gate")
+                        or type(model).__name__ != "ConcatFusionNet"
+                        or model.head_input_dim != sum(model.tower_dims.values()) + 4
                     ):
                         raise ArtifactError("Canonical Fusion rejected the knockout contract.")
         return {
@@ -194,6 +195,7 @@ class RepositoryKnockoutBackend:
             "seeds": list(FINAL_SEEDS),
             "fit_count": len(PARENT_FUSION_CONDITIONS) * len(KNOCKOUT_TOWERS) * len(FINAL_SEEDS),
             "sole_difference": "selected tower, normalization and representation absent from model",
+            "architecture": "plain_concatenation",
             "scope_data_hash": scope.data_hash,
             "feature_hash": features.feature_hash,
             "device_policy": device.to_dict(),

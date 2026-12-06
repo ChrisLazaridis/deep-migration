@@ -246,12 +246,24 @@ def _load_scoring_view(path: Path, expected_sha256: str) -> Any:
 def fit_canonical_fusion_request(
     request: RollingFitRequest, **fit_kwargs: Any,
 ) -> Mapping[str, Any]:
-    """Adapter from rolling metadata to the shared target-local trainer."""
+    """Adapt one rolling unit into the shared concatenation Fusion trainer.
+
+    Args:
+        request: Target-local Fusion unit and its selected condition settings.
+        **fit_kwargs: Repository-owned fit inputs and output paths.
+
+    Returns:
+        Checkpoint and active architecture metadata for managed publication.
+
+    Raises:
+        ArtifactError: If the unit, seed, or knockout identity is invalid.
+    """
     if not request.unit.is_fusion:
         raise ArtifactError("Canonical Fusion fitter received a non-Fusion unit.")
     if request.unit.seed is None:
         raise ArtifactError("Canonical Fusion fitter requires a model seed.")
     from Training.fusion_final_fit import fit_fusion_unit
+    from Training.fusion_trainer import FUSION_CHECKPOINT_SCHEMA
 
     condition = str(request.unit.condition)
     representation_knockout = (
@@ -279,10 +291,13 @@ def fit_canonical_fusion_request(
             for name, value in result.model.state_dict().items()
             if hasattr(value, "shape")
         },
-        "checkpoint_schema": "methodology_v2_fusion_checkpoint_v1",
+        "checkpoint_schema": FUSION_CHECKPOINT_SCHEMA,
         "checkpoint_components": {
             name: True for name in result.model.fusion_state_components
         },
+        "architecture": "plain_concatenation",
+        "active_towers": list(result.model.active_towers),
+        "head_input_dim": int(result.model.head_input_dim),
         "tensor_dtypes": {
             name: str(value.dtype)
             for name, value in result.model.state_dict().items()

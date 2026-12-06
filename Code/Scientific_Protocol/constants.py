@@ -83,6 +83,8 @@ def _float(low: float, high: float, *, log: bool = False) -> dict[str, Any]:
 
 
 def _locked_spaces() -> dict[str, dict[str, dict[str, Any]]]:
+    """Return the locked parameter spaces for model-family candidates."""
+    # 1. Define individual tower, benchmark, and Fusion distributions.
     spaces = {
         "tower_a": {
             "hidden_dim": _cat(64, 128, 256), "output_dim": _cat(16, 32, 64),
@@ -128,7 +130,6 @@ def _locked_spaces() -> dict[str, dict[str, dict[str, Any]]]:
             "max_samples": _cat(0.60, 0.80, 1.0),
         },
         "fusion_shared": {
-            "gate_width": _cat(8, 16, 32),
             # One invariant Optuna categorical distribution.  ``head_1`` and
             # ``head_2`` are derived fields, never trial parameters.
             "head_geometry": _cat(
@@ -137,17 +138,16 @@ def _locked_spaces() -> dict[str, dict[str, dict[str, Any]]]:
             ),
             "head_dropout": _float(0.10, 0.40),
             "weight_decay": _float(1e-7, 1e-4, log=True), "cagrad_alpha": _float(0.20, 0.80),
-            "entropy_coefficient": _float(0.00, 0.03),
             "auxiliary_absolute_log_coefficient": _float(0.03, 0.30, log=True),
             "burn_in_epochs": _cat(25, 50, 75, 100),
             "tower_a_lr": _float(1e-5, 3e-4, log=True),
             "tower_b_lr": _float(1e-5, 3e-4, log=True),
             "tower_c_lr": _float(1e-5, 3e-4, log=True),
             "fusion_lr": _float(3e-4, 3e-3, log=True),
-            "beta_max": _cat(0.05, 0.10, 0.20, 0.50),
         },
         "fusion_rf_only": {"kd_coefficient": _float(0.10, 0.70)},
     }
+    # 2. Combine shared Fusion search settings with RF distillation settings.
     spaces["fusion"] = {**spaces["fusion_shared"], **spaces["fusion_rf_only"]}
     return spaces
 

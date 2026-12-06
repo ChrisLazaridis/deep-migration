@@ -103,6 +103,7 @@ def test_partial_and_failed_units_fail_closed(tmp_path):
 
 
 def test_resume_rejects_selected_configuration_change(tmp_path):
+    """Resume validation rejects a changed Fusion selection identity."""
     model = torch.nn.Linear(2, 1)
     checkpoint = tmp_path / "model.pt"
     torch.save({"state_dict": model.state_dict(), "tensor_dimensions": {"input": 2}}, checkpoint)
@@ -114,19 +115,20 @@ def test_resume_rejects_selected_configuration_change(tmp_path):
         target_year=2019, training_cutoff=2018,
         selected_config_name="fusion_rolling", checkpoint_path=str(checkpoint),
         prediction_path=str(prediction), tensor_dimensions={"input": 2}, status="evaluated",
-        configuration={"beta_max": 0.1},
+        configuration={"head_geometry": "64x32"},
         test_fixture=True,
     )
     write_unit_record(metadata, unit)
     with pytest.raises(ArtifactError, match="selected_config_name"):
         reusable_unit(
             metadata,
-            expected={"selected_config_name": "fusion_rf_distill", "configuration": {"beta_max": 0.2}},
+            expected={"selected_config_name": "fusion_rf_distill", "configuration": {"head_geometry": "128x64"}},
             model=model,
         )
 
 
 def test_resume_rejects_wrong_checkpoint_structure(tmp_path):
+    """Resume validation rejects state keys from an incompatible model."""
     model = torch.nn.Linear(2, 1)
     checkpoint = tmp_path / "model.pt"
     torch.save({"state_dict": {"wrong": torch.ones(1)}}, checkpoint)
@@ -138,7 +140,7 @@ def test_resume_rejects_wrong_checkpoint_structure(tmp_path):
         target_year=2019, training_cutoff=2018,
         selected_config_name="fusion_rolling", checkpoint_path=str(checkpoint),
         prediction_path=str(prediction), tensor_dimensions={}, status="trained",
-        configuration={"beta_max": 0.1},
+        configuration={"head_geometry": "64x32"},
         test_fixture=True,
     )
     write_unit_record(metadata, unit)

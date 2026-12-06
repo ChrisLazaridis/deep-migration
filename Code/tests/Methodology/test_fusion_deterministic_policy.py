@@ -62,16 +62,20 @@ def test_fusion_rejects_missing_cublas_policy_before_cuda_rng_snapshot(
 def test_fusion_trainer_configures_runtime_before_factory_model_creation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The trainer sets deterministic CUDA policy before creating a model.
+
+    Args:
+        monkeypatch: Pytest environment patcher used to set the workspace policy.
+    """
     observed_workspace_values: list[str | None] = []
     monkeypatch.setenv("CUBLAS_WORKSPACE_CONFIG", EXPECTED_CUBLAS_WORKSPACE_CONFIG)
 
     class ProbeModel(torch.nn.Module):
+        """Minimal model used to observe deterministic factory timing."""
+
         def __init__(self) -> None:
             super().__init__()
             self.weight = torch.nn.Parameter(torch.ones(()))
-
-        def set_beta_max(self, value: float) -> None:
-            self.beta_max = float(value)
 
     def factory(_config, _condition, _knockout=None) -> ProbeModel:
         observed_workspace_values.append(os.environ.get("CUBLAS_WORKSPACE_CONFIG"))

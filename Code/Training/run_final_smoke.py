@@ -45,6 +45,7 @@ from Training.repository_backend import (
 
 
 def _parameters() -> dict[str, dict]:
+    """Return the bounded smoke configurations for all final model families."""
     return {
         "tower_a": {
             "hidden_dim": 64, "output_dim": 16, "gat_heads": 4, "layers": 2,
@@ -65,11 +66,10 @@ def _parameters() -> dict[str, dict]:
             "variance_weight": 0.5, "covariance_weight": 0.5,
         },
         "fusion_shared": {
-            "gate_width": 8, "head_geometry": "64x32", "head_dropout": 0.1,
+            "head_geometry": "64x32", "head_dropout": 0.1,
             "tower_a_lr": 1e-5, "tower_b_lr": 1e-5,
-            "tower_c_lr": 1e-5, "fusion_lr": 3e-4, "beta_max": 0.1,
+            "tower_c_lr": 1e-5, "fusion_lr": 3e-4,
             "weight_decay": 1e-7, "cagrad_alpha": 0.2,
-            "entropy_coefficient": 0.0,
             "auxiliary_absolute_log_coefficient": 0.03,
             "burn_in_epochs": 25, "kd_coefficient": 0.1,
         },

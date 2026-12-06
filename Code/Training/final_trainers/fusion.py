@@ -34,7 +34,7 @@ from Scientific_Protocol.training_logs import publish_training_logs
 from Scientific_Protocol.teacher_ledger import validate_teacher_frame
 from Comparison.contracts import KNOCKOUT_TOWERS
 from Models.fusion_parliament import (
-    GravityGatedNet,
+    ConcatFusionNet,
     fusion_objective_targets,
     fusion_reference_and_prob_features,
     masked_rf_distillation_loss,
@@ -140,8 +140,8 @@ def build_fusion_model(
     condition: str,
     device: str | torch.device,
     representation_knockout: str | None = None,
-) -> GravityGatedNet:
-    """Construct the selected active Fusion modules from a Tower bundle.
+) -> ConcatFusionNet:
+    """Construct active concatenation Fusion modules from a Tower bundle.
 
     Args:
         selected: Typed shared Fusion configuration.
@@ -152,7 +152,7 @@ def build_fusion_model(
         representation_knockout: Optional Tower B or C removed from the model.
 
     Returns:
-        A Fusion model whose state contains only active modules.
+        A concatenation Fusion model whose state contains only active modules.
 
     Raises:
         ArtifactError: If selected configuration or tower bundle is invalid.
@@ -163,10 +163,9 @@ def build_fusion_model(
         raise ArtifactError("Unknown final Fusion condition.")
     params = selected.parameters
     try:
-        model = GravityGatedNet(
+        model = ConcatFusionNet(
             _fusion_factory_data(features),
             torch.device(device),
-            gate_layers=[int(params["gate_width"])],
             head_layers=[int(params["head_1"]), int(params["head_2"])],
             head_dropout=float(params["head_dropout"]),
             init_weight=0.0,
@@ -174,19 +173,18 @@ def build_fusion_model(
             use_auxiliary_mse=True,
             tower_bundle=tower_bundle,
             representation_knockout=representation_knockout,
-            beta_max=float(params["beta_max"]),
             allow_detached_tower_a=True,
         ).to(device)
     except Exception as exc:
-        raise ArtifactError(f"Canonical GravityGatedNet construction failed: {exc}") from exc
+        raise ArtifactError(f"Canonical ConcatFusionNet construction failed: {exc}") from exc
     if model.explicit_tower_bundle_hash != tower_bundle.get("bundle_hash"):
-        raise ArtifactError("GravityGatedNet did not retain the exact TowerStateBundle.")
+        raise ArtifactError("ConcatFusionNet did not retain the exact TowerStateBundle.")
     return model
 
 
 def materialize_fusion_rows(
     *,
-    model: GravityGatedNet,
+    model: ConcatFusionNet,
     features: FinalFeatureBundle,
     device: str | torch.device,
 ) -> dict[str, np.ndarray]:
@@ -198,11 +196,16 @@ def materialize_fusion_rows(
         device: Device used for Tower A graph materialization.
 
     Returns:
-        Ordered numpy row arrays containing active expert inputs and targets.
+        Ordered NumPy arrays for ``N`` rows. Flow and index metadata are
+        vectors [N]; Tower A source/destination embeddings are [N, width],
+        Tower B histories are [N, sequence_length, feature_width], Tower C
+        static features are [N, feature_width], and Tower C dynamics are
+        [N, sequence_length, feature_width].
 
     Raises:
         ArtifactError: If no rows contain complete active Tower history.
     """
+    # 1. Cache live Tower A embeddings by historical graph snapshot.
     torch_device = torch.device(device)
     model.tower_a.eval()
     tower_a: dict[int, np.ndarray] = {}
@@ -212,9 +215,10 @@ def materialize_fusion_rows(
                 snapshot.x.to(torch_device),
                 snapshot.edge_index.to(torch_device),
                 snapshot.edge_attr.to(torch_device),
-            ).detach().cpu().numpy()
+            ).detach().cpu().numpy()  # [num_nodes, tower_a_width]
     b_sequence = int(model.tower_sequence_lengths.get("tower_b", 0))
     c_sequence = int(model.tower_sequence_lengths.get("tower_c", 0))
+    # 2. Keep rows with complete histories for every active tower.
     base = {key: np.asarray(value) for key, value in features.fusion_rows.items()}
     keep = base["target_index"] >= max(5, b_sequence, c_sequence)
     if not np.any(keep):
@@ -231,13 +235,14 @@ def materialize_fusion_rows(
     if "tower_c" in model.active_towers:
         block_names.extend(("c_stat", "c_dyn"))
     blocks: dict[str, list[np.ndarray]] = {key: [] for key in block_names}
+    # 3. Materialize only inputs consumed by the selected model topology.
     for target_index in np.unique(data["target_index"]).astype(int):
-        selected_rows = np.flatnonzero(data["target_index"] == target_index)
-        sources = data["source_idx"][selected_rows].astype(int)
-        destinations = data["destination_idx"][selected_rows].astype(int)
+        selected_rows = np.flatnonzero(data["target_index"] == target_index)  # [batch_rows]
+        sources = data["source_idx"][selected_rows].astype(int)  # [batch_rows]
+        destinations = data["destination_idx"][selected_rows].astype(int)  # [batch_rows]
         embedding = tower_a[target_index - 1]
-        blocks["z_a_src"].append(embedding[sources])
-        blocks["z_a_dst"].append(embedding[destinations])
+        blocks["z_a_src"].append(embedding[sources])  # [batch_rows, tower_a_width]
+        blocks["z_a_dst"].append(embedding[destinations])  # [batch_rows, tower_a_width]
         if "tower_b" in model.active_towers:
             for short, feature_key in (
                 ("be", "x_econ"), ("bc", "x_conf"), ("bs", "x_soc")
@@ -262,7 +267,7 @@ def materialize_fusion_rows(
         )
         blocks["tower_a_source_index"].append(sources)
         blocks["tower_a_destination_index"].append(destinations)
-    # Blocks were grouped by ascending target index, identical to builder order.
+    # 4. Preserve target-major order used by the paired sampler and backend.
     data.update({key: np.concatenate(value) for key, value in blocks.items()})
     return data
 
@@ -377,7 +382,7 @@ def build_final_fusion_initialization(
 
 def architecture_matched_fusion_initialization(
     *,
-    model: GravityGatedNet,
+    model: ConcatFusionNet,
     initialization: Mapping[str, Any],
     tower_bundle: Mapping[str, Any],
     seed: int,
@@ -633,11 +638,13 @@ def train_final_fusion_condition(
         condition=condition, rows=rows,
     )
 
-    # 1. Register only active Towers; the residual and prediction heads share
-    # the structural model dimensions selected above.
-    decoder_parameters = [*model.head.parameters(), *model.auxiliary_head.parameters()]
-    if hasattr(model, "gate"):
-        decoder_parameters.extend(model.gate.parameters())
+    # 1. Register only active towers, norms, and prediction heads.
+    decoder_modules = [model.head]
+    if model.use_auxiliary_mse:
+        decoder_modules.append(model.auxiliary_head)
+    decoder_parameters = [
+        parameter for module in decoder_modules for parameter in module.parameters()
+    ]
     tower_parameters = {
         family: list(getattr(model, family).parameters())
         for family in model.active_towers
@@ -649,8 +656,6 @@ def train_final_fusion_condition(
             for family in model.active_towers
             for parameter in getattr(model, f"fusion_norm_{family[-1]}").parameters()
         ),
-        *model.tower_a_projection.parameters(),
-        model.beta_logit,
     ]
     optimizer_groups = [
         {
@@ -680,7 +685,6 @@ def train_final_fusion_condition(
         for parameter in (
             *(parameter for values in tower_parameters.values() for parameter in values),
             *(parameter for family in model.active_towers for parameter in getattr(model, f"fusion_norm_{family[-1]}").parameters()),
-            *model.tower_a_projection.parameters(), model.beta_logit,
         ):
             parameter.requires_grad = True
         if not in_burn_in and not post_enabled:
@@ -695,10 +699,8 @@ def train_final_fusion_condition(
             raise ArtifactError("Fusion replay permutation is invalid.")
         model.train()
         if in_burn_in:
-            if hasattr(model, "gate"):
-                model.gate.eval()
-            model.head.eval()
-            model.auxiliary_head.eval()
+            for module in decoder_modules:
+                module.eval()
         epoch_losses = []
         batches = _batch_indices(order)
         runtime_sizes = [len(batch) for batch in batches]
@@ -723,7 +725,8 @@ def train_final_fusion_condition(
                 condition_reference_log=condition_reference,
                 active_towers=model.active_towers,
             )
-            prediction, weights, auxiliary = model(batch)
+            prediction, auxiliary = model(batch)
+            prediction = prediction.reshape(-1)  # [batch_size]
             if representation_knockout is not None:
                 current_diagnostics = model.representation_knockout_contract()
                 if (
@@ -737,10 +740,9 @@ def train_final_fusion_condition(
                     raise ArtifactError(
                         "Fusion representation knockout remains in the fitted model."
                     )
-            prediction = prediction.reshape(-1)
             target_residual = (
                 targets["true_log"] - targets["condition_reference_log"]
-            )
+            )  # [batch_size]
             with torch.no_grad():
                 delta = torch.median(
                     torch.abs(prediction - target_residual)
@@ -783,29 +785,10 @@ def train_final_fusion_condition(
                 tasks = append_available_kd_task(tasks, kd_loss)
             if not all(torch.isfinite(task).all() for task in tasks):
                 raise ArtifactError("Fusion training produced a non-finite loss.")
-            entropy_gradients = {}
-            if hasattr(model, "gate"):
-                entropy = model.get_attention_entropy(weights)
-                if not torch.isfinite(entropy):
-                    raise ArtifactError("Fusion attention entropy is non-finite.")
-                (-float(selected.parameters["entropy_coefficient"]) * entropy).backward(
-                    retain_graph=True
-                )
-                entropy_gradients = {
-                    name: None if parameter.grad is None else parameter.grad.detach().clone()
-                    for name, parameter in model.named_parameters()
-                }
             optimizer.zero_grad(set_to_none=False)
             apply_cagrad(
                 model, tasks, alpha=float(selected.parameters["cagrad_alpha"]),
             )
-            for name, parameter in model.named_parameters():
-                gradient = entropy_gradients.get(name)
-                if gradient is not None and parameter.requires_grad:
-                    if parameter.grad is None:
-                        parameter.grad = gradient
-                    else:
-                        parameter.grad.add_(gradient)
             optimizer.step()
             task_counts.append(len(tasks))
             epoch_losses.append(float(main_loss.detach().cpu()))
@@ -865,7 +848,10 @@ def train_final_fusion_condition(
         "seed": int(seed),
         "model_interface_version": MODEL_INTERFACE_VERSION,
         "shared_config_hash": selected.selected_parameters_hash,
-        "fusion_checkpoint_schema": "scientific_final_fusion_checkpoint_v1",
+        "fusion_checkpoint_schema": "scientific_final_fusion_checkpoint_v2",
+        "fusion_architecture": "plain_concatenation",
+        "active_towers": list(model.active_towers),
+        "head_input_dim": int(model.head_input_dim),
         "selected_config_hash": selected.selected_parameters_hash,
         "selected_record_hash": selected.selected_record_hash,
         "selected_artifact_path": selected.selected_artifact_path,
@@ -908,7 +894,9 @@ def train_final_fusion_condition(
         "mask_hash": provenance.get("mask_hash"),
         "randomness": final_randomness_record(seed, torch_device),
         "training_diagnostics": {
-            "canonical_model_class": "Models.fusion_parliament.GravityGatedNet",
+            "canonical_model_class": "Models.fusion_parliament.ConcatFusionNet",
+            "architecture": "plain_concatenation",
+            "head_input_dim": int(model.head_input_dim),
             "cagrad_invoked": True,
             "cagrad_task_counts": sorted(set(task_counts)),
             "batch_size": FUSION_BATCH_SIZE,

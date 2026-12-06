@@ -27,14 +27,14 @@ from Training.deterministic_runtime import configure_torch_runtime, seed_torch_r
 
 from Scientific_Protocol.methodology_artifacts import ArtifactError, CandidateInfeasible
 from Evaluation.flow import canonical_log_to_flow, FlowReconstructionError
-from Tuning.fusion import build_fusion_optimizer, residual_epoch_diagnostics, validate_fusion_parameters
+from Tuning.fusion import build_fusion_optimizer, validate_fusion_parameters
 
 
 FUSION_BATCH_SIZE = 4096
 SURGE_THRESHOLDS = (0.1, 0.2, 0.3, 0.4, 0.5)
 SCHEDULER_STEP_SIZE = 100
 SCHEDULER_GAMMA = 0.5
-FUSION_CHECKPOINT_SCHEMA = "methodology_v2_fusion_checkpoint_v1"
+FUSION_CHECKPOINT_SCHEMA = "methodology_v2_fusion_checkpoint_v2"
 
 
 def _cpu_state(value: Mapping[str, Any]) -> dict[str, Any]:
@@ -312,20 +312,6 @@ def _all_finite(values: Sequence[torch.Tensor]) -> bool:
     return bool(torch.stack([torch.isfinite(value).all() for value in values]).all())
 
 
-def _nonzero_gradient_flag(
-    parameters: Iterable[torch.nn.Parameter], *, device: torch.device,
-) -> torch.Tensor:
-    flags = [
-        torch.count_nonzero(parameter.grad.detach()).ne(0)
-        if parameter.grad is not None
-        else torch.zeros((), dtype=torch.bool, device=device)
-        for parameter in parameters
-    ]
-    if not flags:
-        return torch.zeros((), dtype=torch.bool, device=device)
-    return torch.stack(flags).any()
-
-
 def _required_prediction_metrics(
     prediction_log: np.ndarray,
     true_log: np.ndarray,
@@ -392,7 +378,7 @@ def build_fusion_checkpoint(
     selected_config_name: str | None,
     configuration: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
-    """Create a checkpoint manifest matching the model's active modules.
+    """Create a checkpoint manifest for the active concatenation topology.
 
     Args:
         model: Fitted full or structurally ablated Fusion model.
@@ -404,7 +390,8 @@ def build_fusion_checkpoint(
         configuration: Selected parameters retained for replay.
 
     Returns:
-        JSON-safe checkpoint metadata with CPU state tensors.
+        JSON-safe checkpoint metadata with active components, concatenation
+        geometry, and CPU state tensors.
 
     Raises:
         ArtifactError: If the condition or model state is invalid.
@@ -424,6 +411,8 @@ def build_fusion_checkpoint(
         "selected_config_name": selected_config_name,
         "configuration": dict(configuration or {}),
         "components": {name: True for name in model.fusion_state_components},
+        "architecture": "plain_concatenation",
+        "head_input_dim": int(model.head_input_dim),
         "active_towers": list(model.active_towers),
         "representation_knockout": model.representation_knockout,
         "tensor_schema": {
@@ -438,7 +427,12 @@ def build_fusion_checkpoint(
 
 
 class FusionTrainer:
-    """Single trainer used by historical HPO and target-local final fits."""
+    """Train paired Fusion conditions with a fixed sampler and active towers.
+
+    Attributes:
+        device: Runtime device shared by model state and minibatches.
+        batch_size: Maximum number of rows in each generated minibatch.
+    """
 
     def __init__(
         self,
@@ -489,9 +483,7 @@ class FusionTrainer:
         model = self._factory(dict(config), condition, representation_knockout)
         if not isinstance(model, torch.nn.Module):
             raise ArtifactError("Fusion model factory did not return a torch module.")
-        model = model.to(self.device)
-        model.set_beta_max(float(config["beta_max"]))
-        return model
+        return model.to(self.device)
 
     def build_paired_initialization(
         self,
@@ -512,15 +504,13 @@ class FusionTrainer:
             representation_knockout: Optional tower omitted from this fit.
 
         Returns:
-            Initial model state and deterministic sample-order plan.
+            Initial state and deterministic row-order plan, with metadata that
+            records the active tower set and concatenation head width.
         """
         with isolated_rng(
             int(seed), require_cuda_workspace=self.device.type == "cuda",
         ):
             model = self.new_model(config, "rolling", representation_knockout)
-            beta = float(model.beta_max) * torch.tanh(model.beta_logit.detach())
-            if beta.item() != 0.0:
-                raise ArtifactError("Fresh Fusion beta must initialize exactly at zero.")
             state = _cpu_state(model.state_dict())
             sampler_plan = build_sampler_plan(
                 sample_count, total_epochs, seed, batch_size=self.batch_size,
@@ -534,8 +524,9 @@ class FusionTrainer:
                 "tower_b_state_equal": "tower_b" in model.active_towers,
                 "tower_c_state_equal": "tower_c" in model.active_towers,
                 "active_towers": list(model.active_towers),
+                "architecture": "plain_concatenation",
+                "head_input_dim": int(model.head_input_dim),
                 "sampler_plan_equal": True,
-                "initial_beta_exact_zero": True,
             },
         )
 
@@ -562,9 +553,9 @@ class FusionTrainer:
             in_burn_in: Whether the current epoch is within burn-in.
         """
         # 1. Decoder BatchNorm and dropout stay fixed while active towers learn.
-        decoder_modules = [model.head, model.auxiliary_head]
-        if hasattr(model, "gate"):
-            decoder_modules.append(model.gate)
+        decoder_modules = [model.head]
+        if model.use_auxiliary_mse:
+            decoder_modules.append(model.auxiliary_head)
         for module in decoder_modules:
             module.train(not in_burn_in)
             for parameter in module.parameters():
@@ -578,10 +569,6 @@ class FusionTrainer:
             norm = getattr(model, f"fusion_norm_{name[-1]}")
             for parameter in norm.parameters():
                 parameter.requires_grad_(True)
-        model.tower_a_projection.train(True)
-        for parameter in model.tower_a_projection.parameters():
-            parameter.requires_grad_(True)
-        model.beta_logit.requires_grad_(True)
 
     def fit(
         self,
@@ -669,21 +656,10 @@ class FusionTrainer:
         if not requested_checkpoints <= set(range(1, post_epochs + 1)):
             raise ArtifactError("Fusion checkpoint epoch is outside post-burn-in budget.")
         history: list[dict[str, Any]] = []
-        # 2. Replay the fixed batches and preserve gate entropy only when a gate exists.
+        # 2. Replay the paired sampler plan with the selected concatenation model.
         checkpoints: dict[int, dict[str, Any]] = {}
         checkpoint_metrics: dict[int, dict[str, float]] = {}
-        beta_gradient_seen = False
-        beta_moved = False
-        tower_a_gradient_after_beta = False
-        projection_gradient_after_beta = False
-        beta_gradient_seen_flag = torch.zeros((), dtype=torch.bool, device=self.device)
-        beta_moved_flag = torch.zeros((), dtype=torch.bool, device=self.device)
-        tower_a_gradient_after_beta_flag = torch.zeros(
-            (), dtype=torch.bool, device=self.device,
-        )
-        projection_gradient_after_beta_flag = torch.zeros(
-            (), dtype=torch.bool, device=self.device,
-        )
+        gradient_state_finite = True
         scheduler: torch.optim.lr_scheduler.StepLR | None = None
         for total_epoch in range(1, total_epochs + 1):
             in_burn_in = total_epoch <= burn_in
@@ -723,22 +699,22 @@ class FusionTrainer:
                         )
                 batch = _move_value(batch, self.device)
                 optimizer.zero_grad(set_to_none=False)
-                prediction, weights, auxiliary = model(batch)
-                prediction = prediction.reshape(-1)
-                true_log = torch.as_tensor(batch["true_log"], dtype=torch.float32, device=self.device).reshape(-1)
+                prediction, auxiliary = model(batch)
+                prediction = prediction.reshape(-1)  # [batch_size]
+                true_log = torch.as_tensor(batch["true_log"], dtype=torch.float32, device=self.device).reshape(-1)  # [batch_size]
                 reference = torch.as_tensor(
                     batch.get("reference", batch.get("reference_log")),
                     dtype=torch.float32, device=self.device,
-                ).reshape(-1)
-                previous_log = torch.as_tensor(batch["previous_log"], dtype=torch.float32, device=self.device).reshape(-1)
-                target_residual = true_log - reference
+                ).reshape(-1)  # [batch_size]
+                previous_log = torch.as_tensor(batch["previous_log"], dtype=torch.float32, device=self.device).reshape(-1)  # [batch_size]
+                target_residual = true_log - reference  # [batch_size]
                 delta = torch.median(torch.abs(prediction.detach() - target_residual.detach())).clamp(min=1e-4)
                 main_loss = F.huber_loss(prediction, target_residual, delta=float(delta.item()))
                 _, pred_delta, true_delta = fusion_objective_targets(
                     prediction, target_residual, true_log, reference,
                     previous_log, variant=condition,
                 )
-                auxiliary_target = true_log
+                auxiliary_target = true_log  # [batch_size]
                 tasks = [
                     main_loss,
                     *calculate_multi_threshold_surge_losses(pred_delta, true_delta),
@@ -748,55 +724,23 @@ class FusionTrainer:
                 if condition == "rf_distill":
                     teacher_residual = torch.as_tensor(
                         batch["teacher_residual"], dtype=torch.float32, device=self.device,
-                    ).reshape(-1)
+                    ).reshape(-1)  # [batch_size]
                     teacher_available = torch.as_tensor(
                         batch["teacher_available"], dtype=torch.bool, device=self.device,
-                    ).reshape(-1)
+                    ).reshape(-1)  # [batch_size]
                     kd_loss = masked_rf_distillation_loss(
                         prediction, teacher_residual, teacher_available,
                         kd_lambda=float(config["kd_coefficient"]),
                     )
                     tasks = append_available_kd_task(tasks, kd_loss)
-                if hasattr(model, "gate"):
-                    entropy = model.get_attention_entropy(weights)
-                    if not _all_finite([*tasks, entropy]):
-                        raise CandidateInfeasible("Fusion training loss is non-finite.")
-                    (-float(config["entropy_coefficient"]) * entropy).backward(retain_graph=True)
-                    entropy_gradients = {
-                        name: None if parameter.grad is None else parameter.grad.detach().clone()
-                        for name, parameter in model.named_parameters()
-                    }
-                else:
-                    if not _all_finite(tasks):
-                        raise CandidateInfeasible("Fusion training loss is non-finite.")
-                    entropy_gradients = {}
+                if not _all_finite(tasks):
+                    raise CandidateInfeasible("Fusion training loss is non-finite.")
                 optimizer.zero_grad(set_to_none=False)
                 _apply_cagrad(model, tasks, alpha=float(config["cagrad_alpha"]))
-                for name, parameter in model.named_parameters():
-                    gradient = entropy_gradients.get(name)
-                    if gradient is not None and parameter.requires_grad:
-                        if parameter.grad is None:
-                            parameter.grad = gradient
-                        else:
-                            parameter.grad.add_(gradient)
                 if not _finite_gradients(model):
+                    gradient_state_finite = False
                     raise CandidateInfeasible("Fusion gradient state is non-finite.")
-                beta_gradient_seen_flag.logical_or_(_nonzero_gradient_flag(
-                    (model.beta_logit,), device=self.device,
-                ))
                 optimizer.step()
-                current_beta = model.beta_max * torch.tanh(model.beta_logit.detach())
-                beta_moved_flag.logical_or_(current_beta.ne(0.0))
-                tower_a_gradient_after_beta_flag.logical_or_(
-                    beta_moved_flag & _nonzero_gradient_flag(
-                        tuple(model.tower_a.parameters()), device=self.device,
-                    )
-                )
-                projection_gradient_after_beta_flag.logical_or_(
-                    beta_moved_flag & _nonzero_gradient_flag(
-                        tuple(model.tower_a_projection.parameters()), device=self.device,
-                    )
-                )
                 if not _finite_model_state(model):
                     raise CandidateInfeasible("Fusion model state is non-finite.")
                 epoch_loss_sum.add_(main_loss.detach().to(dtype=torch.float64))
@@ -810,36 +754,25 @@ class FusionTrainer:
                     checkpoint_metrics[post_epoch] = self.evaluate(
                         model, validation_batches
                     )
-            epoch_summary = torch.stack([
-                epoch_loss_sum / len(actual_batches),
-                beta_gradient_seen_flag.to(dtype=torch.float64),
-                beta_moved_flag.to(dtype=torch.float64),
-                tower_a_gradient_after_beta_flag.to(dtype=torch.float64),
-                projection_gradient_after_beta_flag.to(dtype=torch.float64),
-            ]).detach().cpu().tolist()
-            beta_gradient_seen = bool(epoch_summary[1])
-            beta_moved = bool(epoch_summary[2])
-            tower_a_gradient_after_beta = bool(epoch_summary[3])
-            projection_gradient_after_beta = bool(epoch_summary[4])
+            epoch_loss = (epoch_loss_sum / len(actual_batches)).detach().cpu().item()
             history.append({
                 "epoch": total_epoch,
                 "phase": "burn_in" if in_burn_in else "post_burn_in",
                 "post_burn_in_epoch": max(0, post_epoch),
-                "main_huber_loss": float(epoch_summary[0]),
+                "main_huber_loss": float(epoch_loss),
+                "gradient_state_finite": bool(gradient_state_finite),
+                "architecture": "plain_concatenation",
+                "active_towers": list(model.active_towers),
+                "head_input_dim": int(model.head_input_dim),
                 "task_count": int(last_task_count),
                 "optimizer_groups": {
                     str(group["name"]): float(group["lr"])
                     for group in optimizer.param_groups
                 },
-                "initial_beta_exact_zero": True,
-                "beta_gradient_seen": bool(beta_gradient_seen),
-                "beta_moved": bool(beta_moved),
-                "tower_a_gradient_after_beta": bool(tower_a_gradient_after_beta),
-                "tower_a_projection_gradient_after_beta": bool(projection_gradient_after_beta),
                 "burn_in_decoder_parameters_frozen": bool(in_burn_in),
                 "burn_in_decoder_eval": bool(in_burn_in),
                 "burn_in_towers_trainable": True,
-                "burn_in_beta_lr": float(config["fusion_lr"]),
+                "burn_in_fusion_lr": float(config["fusion_lr"]),
                 "scheduler_step_size": SCHEDULER_STEP_SIZE,
                 "scheduler_gamma": SCHEDULER_GAMMA,
                 "row_permutation": list(order),
@@ -847,14 +780,8 @@ class FusionTrainer:
                     np.asarray(batch, dtype=np.int64).tolist()
                     for batch in actual_batches
                 ],
-                "residual": residual_epoch_diagnostics(model),
             })
-        if not beta_gradient_seen:
-            raise CandidateInfeasible("Fusion beta_logit never received a gradient.")
-        if beta_moved and not (tower_a_gradient_after_beta and projection_gradient_after_beta):
-                raise CandidateInfeasible(
-                "Fusion beta moved but live Tower-A/projection gradients were absent."
-            )
+        # 3. Score only after the fixed training trajectory is complete.
         metrics = self.evaluate(model, validation_batches or ()) if validation_batches else {}
         return FusionFitResult(
             model=model, condition=condition, seed=int(seed), history=history,
@@ -1019,6 +946,15 @@ class FusionTrainer:
         model: torch.nn.Module,
         batches: Sequence[Mapping[str, Any]],
     ) -> dict[str, float]:
+        """Score reconstructed log flows from target-free validation batches.
+
+        Args:
+            model: Trained concatenation model with or without its aux head.
+            batches: Batch inputs with references and true log flow, each [B].
+
+        Returns:
+            Validation WAPE, flow-weighted log MAE, and log MAE.
+        """
         if not batches:
             return {}
         model.eval()
@@ -1026,15 +962,18 @@ class FusionTrainer:
         with torch.no_grad():
             for item in batches:
                 batch = _move_value(dict(item), self.device)
-                prediction, _, _ = model(batch)
+                # 1. Select the raw head output independent of aux-head mode.
+                model_output = model(batch)
+                prediction = model_output[0] if isinstance(model_output, tuple) else model_output
                 reference = torch.as_tensor(
                     batch.get("reference", batch.get("reference_log")),
                     dtype=torch.float32, device=self.device,
-                )
+                )  # [batch_size]
                 true_log = torch.as_tensor(
                     batch["true_log"], dtype=torch.float32, device=self.device,
-                )
-                predictions.append((prediction.reshape(-1) + reference.reshape(-1)).cpu().numpy())
+                )  # [batch_size]
+                # 2. Reconstruct absolute log flow for score aggregation.
+                predictions.append((prediction.reshape(-1) + reference.reshape(-1)).cpu().numpy())  # [batch_size]
                 truths.append(true_log.reshape(-1).cpu().numpy())
         return _required_prediction_metrics(
             np.concatenate(predictions), np.concatenate(truths),
@@ -1050,7 +989,19 @@ def save_fusion_checkpoint(path: Path | str, checkpoint: Mapping[str, Any]) -> N
 def hpo_diagnostic_row(
     result: FusionFitResult, *, fold_id: str, seed: int,
 ) -> dict[str, Any]:
-    """Translate one canonical fit into the HPO feasibility/score contract."""
+    """Translate one canonical fit into the HPO feasibility and score contract.
+
+    Args:
+        result: Completed fit with validation and per-epoch diagnostics.
+        fold_id: Expanding development fold identity.
+        seed: Fit seed associated with the row.
+
+    Returns:
+        HPO record with metrics, topology, and finite-state feasibility checks.
+
+    Raises:
+        CandidateInfeasible: If the fit produced no training epochs.
+    """
     history = result.history
     if not history:
             raise CandidateInfeasible("Fusion HPO trajectory is empty.")
@@ -1083,7 +1034,7 @@ def hpo_diagnostic_row(
         ),
         "model_state_finite": _finite_model_state(result.model),
         "gradient_state_finite": all(
-            bool(item.get("beta_gradient_seen", False)) for item in history
+            bool(item.get("gradient_state_finite", False)) for item in history
         ),
         "real_reconstruction_finite": bool(metrics)
         and np.isfinite(metrics.get("wape", np.nan)),
@@ -1098,14 +1049,16 @@ def hpo_diagnostic_row(
         "seed": int(seed),
         "wape": float(metrics.get("wape", np.nan)),
         "flow_weighted_log_mae": float(metrics.get("flow_weighted_log_mae", np.nan)),
+        "architecture": "plain_concatenation",
+        "active_towers": list(result.model.active_towers),
+        "head_input_dim": int(result.model.head_input_dim),
         **required,
         "burn_in_semantics": {
-            "initial_beta_exact_zero": True,
-            "beta_gradient_seen": bool(history[-1]["beta_gradient_seen"]),
-            "beta_moved": bool(history[-1]["beta_moved"]),
-            "tower_a_gradient_after_beta": bool(history[-1]["tower_a_gradient_after_beta"]),
-            "tower_a_projection_gradient_after_beta": bool(
-                history[-1]["tower_a_projection_gradient_after_beta"]
+            "decoder_parameters_frozen": bool(
+                history[0]["burn_in_decoder_parameters_frozen"]
+            ),
+            "active_towers_trainable": bool(
+                history[0]["burn_in_towers_trainable"]
             ),
         },
     }

@@ -59,7 +59,16 @@ def _legacy_tower_a_pairs(
 def _legacy_tower_representations(
     model: torch.nn.Module, batch_data: Mapping[str, Any],
 ) -> dict[str, torch.Tensor]:
-    """Return scalar-gather representations keyed by tower, each [rows, width]."""
+    """Return test-only scalar-gathered raw tower representations.
+
+    Args:
+        model: Live concatenation model with Tower A/B/C modules.
+        batch_data: Live inputs with Tower A pair indices ``[batch_size]`` and
+            tower-specific history arrays.
+
+    Returns:
+        Raw A/B/C mappings, each shaped ``[batch_size, tower_width]``.
+    """
     za_src, za_dst = _legacy_tower_a_pairs(model, batch_data)
     raw_a = torch.cat([za_src, za_dst, za_dst - za_src, za_dst * za_src], dim=1)
     _, hb_src = model.tower_b(
@@ -144,8 +153,18 @@ def test_vectorized_tower_a_gather_matches_scalar_row_mapping(
 
 def _task_losses(
     model: torch.nn.Module, batch: Mapping[str, Any],
-) -> tuple[torch.Tensor, torch.Tensor, list[torch.Tensor], torch.Tensor]:
-    prediction, weights, auxiliary = model(batch)
+) -> tuple[torch.Tensor, torch.Tensor, list[torch.Tensor]]:
+    """Build the regression, surge-threshold and auxiliary objective tensors.
+
+    Args:
+        model: Concatenation Fusion model that returns ``[batch, 1]`` heads.
+        batch: Training rows including log-flow fields shaped ``[batch]``.
+
+    Returns:
+        Raw prediction ``[batch]``, auxiliary prediction ``[batch, 1]``, and
+        the list of scalar CAGrad task losses.
+    """
+    prediction, auxiliary = model(batch)
     prediction = prediction.reshape(-1)
     true_log = torch.as_tensor(batch["true_log"], dtype=torch.float32, device=prediction.device)
     reference = torch.as_tensor(batch["reference"], dtype=torch.float32, device=prediction.device)
@@ -165,7 +184,7 @@ def _task_losses(
         *calculate_multi_threshold_surge_losses(pred_delta, true_delta),
         0.1 * F.mse_loss(auxiliary.reshape(-1), true_log),
     ]
-    return prediction, auxiliary, tasks, model.get_attention_entropy(weights)
+    return prediction, auxiliary, tasks
 
 
 def _gradient_snapshot(
@@ -180,24 +199,24 @@ def _gradient_snapshot(
 def _combined_gradients(
     model: torch.nn.Module, batch: Mapping[str, Any],
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor | None]]:
+    """Apply CAGrad to concatenation task losses and snapshot gradients.
+
+    Args:
+        model: Concatenation Fusion model.
+        batch: Live training rows used to construct the objective tasks.
+
+    Returns:
+        Prediction ``[batch]`` and copied parameter gradients by state name.
+    """
     model.zero_grad(set_to_none=True)
-    prediction, _, tasks, entropy = _task_losses(model, batch)
-    (-0.01 * entropy).backward(retain_graph=True)
-    entropy_gradients = _gradient_snapshot(model)
-    model.zero_grad(set_to_none=False)
+    prediction, _, tasks = _task_losses(model, batch)
     _apply_cagrad(model, tasks, alpha=0.4)
-    for name, parameter in model.named_parameters():
-        gradient = entropy_gradients[name]
-        if gradient is not None and parameter.requires_grad:
-            if parameter.grad is None:
-                parameter.grad = gradient
-            else:
-                parameter.grad.add_(gradient)
     return prediction.detach(), _gradient_snapshot(model)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for this regression")
 def test_vectorized_gather_preserves_local_gradient_contract_on_cuda() -> None:
+    """CUDA vectorized and scalar Tower A gather give matching model gradients."""
     device = torch.device("cuda:0")
     assert torch.cuda.current_device() == 0
     batch = _move_value(
@@ -214,10 +233,6 @@ def test_vectorized_gather_preserves_local_gradient_contract_on_cuda() -> None:
     legacy._tower_representations = types.MethodType(
         _legacy_tower_representations, legacy,
     )
-    for model in (vectorized, legacy):
-        with torch.no_grad():
-            model.beta_logit.fill_(0.25)
-
     torch.manual_seed(17)
     vector_prediction, vector_gradients = _combined_gradients(vectorized, batch)
     torch.manual_seed(17)
@@ -242,6 +257,6 @@ def test_vectorized_gather_preserves_local_gradient_contract_on_cuda() -> None:
 
     assert maximum_difference < 1e-6
     assert vector_gradients["tower_a.project_in.weight"] is not None
-    assert vector_gradients["tower_a_projection.weight"] is not None
     assert torch.count_nonzero(vector_gradients["tower_a.project_in.weight"]) > 0
-    assert torch.count_nonzero(vector_gradients["tower_a_projection.weight"]) > 0
+    assert torch.count_nonzero(vector_gradients["tower_b.gru_econ.weight_ih_l0"]) > 0
+    assert torch.count_nonzero(vector_gradients["tower_c.gru.weight_ih_l0"]) > 0

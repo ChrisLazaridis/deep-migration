@@ -11,7 +11,7 @@ PROJECT_ROOT="${PROJECT_ROOT:-$(cd -- "$RUN_MANAGEMENT_ROOT/../.." && pwd)}"
 CODE_ROOT="${CODE_ROOT:-$PROJECT_ROOT/Code}"
 CONFIG="${CONFIG:-$CODE_ROOT/configs/oecd_methodology.json}"
 DATA_ROOT="${DATA_ROOT:-$CODE_ROOT/Graph_data}"
-DEFAULT_EXPERIMENT_TAG="gated"
+DEFAULT_EXPERIMENT_TAG="concat"
 EXPERIMENT_TAG="${EXPERIMENT_TAG:-$DEFAULT_EXPERIMENT_TAG}"
 if [[ ! "$EXPERIMENT_TAG" =~ ^[a-z0-9_-]+$ ]]; then
     echo "ERROR: EXPERIMENT_TAG must contain only lowercase letters, digits, '_' or '-'." >&2

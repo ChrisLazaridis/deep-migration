@@ -205,6 +205,17 @@ class MinakawaFrozenAdapter:
 
 
 class FusionFrozenAdapter:
+    """Score frozen Fusion checkpoints with their active concat topology.
+
+    Attributes:
+        descriptor: Registry record for this fitted condition and seed.
+        capability: Forecast universe and graph structure for inference.
+        _model: Strictly reconstructed concatenation Fusion model.
+        _provider: Target-free source of active tower batch inputs.
+        _device: Device used by the frozen model and prepared batches.
+        _batch_size: Maximum inference rows passed through the model at once.
+    """
+
     def __init__(
         self,
         descriptor: ModelDescriptor,
@@ -226,6 +237,15 @@ class FusionFrozenAdapter:
         audit_adapter_surface(self)
 
     def predict(self, request: PredictionRequest) -> PredictionOutput:
+        """Return log-flow predictions and reference/residual diagnostics.
+
+        Args:
+            request: Causal target-year query, indices in source/destination order.
+
+        Returns:
+            Prediction output with log flow, [num_pairs], plus references and
+            residual predictions of the same shape.
+        """
         values: list[np.ndarray] = []
         references: list[np.ndarray] = []
         residuals: list[np.ndarray] = []
@@ -241,14 +261,14 @@ class FusionFrozenAdapter:
                     state_before=request.state_before,
                     device=self._device,
                 )
-                residual, _, _ = self._model(batch)
-                residual_values = residual.reshape(-1).detach().cpu().numpy()
+                residual, _ = self._model(batch)
+                residual_values = residual.reshape(-1).detach().cpu().numpy()  # [batch_pairs]
                 residuals.append(residual_values.astype(np.float64))
                 references.append(reference.astype(np.float64))
                 values.append(reference + residual_values)
-        prediction = np.concatenate(values)
-        reference = np.concatenate(references)
-        residual = np.concatenate(residuals)
+        prediction = np.concatenate(values)  # [num_pairs]
+        reference = np.concatenate(references)  # [num_pairs]
+        residual = np.concatenate(residuals)  # [num_pairs]
         return PredictionOutput(
             pred_log=prediction.astype(np.float64),
             reference_log=reference,

@@ -59,17 +59,23 @@ def _rf_parameters(index: int) -> dict[str, Any]:
 
 
 def _fusion_parameters(index: int) -> dict[str, Any]:
+    """Return a deterministic concat-search candidate for a bounded HPO run.
+
+    Args:
+        index: Zero-based position used to select a head geometry and dropout.
+
+    Returns:
+        Complete fixed Fusion candidate parameters for one bounded trial.
+    """
     geometry = ("64x32", "64x64", "128x32", "128x64", "128x128")[index % 5]
     head_1, head_2 = (int(value) for value in geometry.split("x"))
     return {
-        "gate_width": 8,
         "head_geometry": geometry,
         "head_1": head_1,
         "head_2": head_2,
         "head_dropout": 0.10 + 0.01 * index,
         "weight_decay": 1e-6,
         "cagrad_alpha": 0.4,
-        "entropy_coefficient": 0.01,
         "auxiliary_absolute_log_coefficient": 0.1,
         "burn_in_epochs": 25,
         "kd_coefficient": 0.3,
@@ -77,7 +83,6 @@ def _fusion_parameters(index: int) -> dict[str, Any]:
         "tower_b_lr": 1e-4,
         "tower_c_lr": 1e-4,
         "fusion_lr": 1e-3,
-        "beta_max": 0.2,
     }
 
 

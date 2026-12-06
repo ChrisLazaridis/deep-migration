@@ -1544,8 +1544,20 @@ def _resume_gm_large_rolling_prediction(**kwargs: Any) -> Mapping[str, Any]:
 
 
 def _resume_fusion_rolling_prediction(**kwargs: Any) -> Mapping[str, Any]:
+    """Rebuild one rolling Fusion prediction from a concat checkpoint.
+
+    Args:
+        **kwargs: Managed-run context, selected parameters, and artifact paths.
+
+    Returns:
+        Prediction publication metadata for the resumed target year.
+
+    Raises:
+        ArtifactError: If checkpoint architecture, active towers or settings differ.
+    """
     import numpy as np
     import torch
+    from Training.fusion_trainer import FUSION_CHECKPOINT_SCHEMA
     from Training.tower_initialization import TowerInitialization
     from Tuning.adapters.fusion import FusionAdapter
 
@@ -1565,9 +1577,27 @@ def _resume_fusion_rolling_prediction(**kwargs: Any) -> Mapping[str, Any]:
     full_state = checkpoint.get("state_dict")
     if not isinstance(full_state, Mapping) or not full_state:
         raise ArtifactError("Fusion rolling checkpoint lacks its state dictionary.")
+    if (
+        checkpoint.get("schema_version") != FUSION_CHECKPOINT_SCHEMA
+        or checkpoint.get("architecture") != "plain_concatenation"
+    ):
+        raise ArtifactError("Fusion rolling checkpoint schema or architecture is incompatible.")
+    condition_label = str(kwargs.get("condition") or "rolling")
+    parent_condition = "rf_distill" if condition_label.startswith("rf_distill") else "rolling"
+    knockout = None
+    if "_knockout_" in condition_label:
+        knockout = condition_label.split("_knockout_", 1)[1]
+        if knockout not in KNOCKOUT_TOWERS:
+            raise ArtifactError("Unknown Fusion representation knockout.")
+    active_towers = tuple(
+        family for family in ("tower_a", "tower_b", "tower_c")
+        if family != knockout
+    )
+    if tuple(checkpoint.get("active_towers", ())) != active_towers:
+        raise ArtifactError("Fusion checkpoint active tower set differs from the request.")
     selected, budgets = _selected_tower_contract(registry)
     tower_states: dict[str, dict[str, Any]] = {}
-    for family in ("tower_a", "tower_b", "tower_c"):
+    for family in active_towers:
         prefix = f"{family}."
         tower_states[family] = {
             str(name)[len(prefix):]: value
@@ -1580,18 +1610,12 @@ def _resume_fusion_rolling_prediction(**kwargs: Any) -> Mapping[str, Any]:
         fold_id=str(capability.fold_id),
         train_cutoff_year=int(capability.train_end_year),
         seed=int(kwargs["seed"]),
-        selected_configurations=selected,
-        epoch_budgets=budgets,
+        selected_configurations={family: selected[family] for family in active_towers},
+        epoch_budgets={family: budgets[family] for family in active_towers},
         state_dicts=tower_states,
         structural_metadata={"source": "fusion_checkpoint_resume"},
+        active_towers=active_towers,
     )
-    condition_label = str(kwargs.get("condition") or "rolling")
-    parent_condition = "rf_distill" if condition_label.startswith("rf_distill") else "rolling"
-    knockout = None
-    if "_knockout_" in condition_label:
-        knockout = condition_label.split("_knockout_", 1)[1]
-        if knockout not in KNOCKOUT_TOWERS:
-            raise ArtifactError("Unknown Fusion representation knockout.")
     checkpoint_config = checkpoint.get("configuration")
     if not isinstance(checkpoint_config, Mapping):
         raise ArtifactError("Fusion rolling checkpoint lacks its configuration.")
@@ -1607,14 +1631,18 @@ def _resume_fusion_rolling_prediction(**kwargs: Any) -> Mapping[str, Any]:
         tower_initialization=initialization,
     )
     model = adapter._new_model(config, parent_condition, knockout)
-    model.set_beta_max(float(config["beta_max"]))
+    expected_components = {name: True for name in model.fusion_state_components}
+    if checkpoint.get("components") != expected_components:
+        raise ArtifactError("Fusion checkpoint component contract differs from the model.")
+    if int(checkpoint.get("head_input_dim", -1)) != model.head_input_dim:
+        raise ArtifactError("Fusion checkpoint head geometry differs from the model.")
     model.load_state_dict(full_state, strict=True)
     validation = adapter._materialize_samples(capability, model, validation=True)
     selected_rows = np.arange(len(validation["true_log"]), dtype=np.int64)
     validation_features, validation_targets = adapter._tensor_batch(validation, selected_rows)
     model.eval()
     with torch.no_grad():
-        predicted, _, _ = model(validation_features)
+        predicted, _ = model(validation_features)
     prediction = np.zeros_like(capability.prediction.prediction_eligible, dtype=np.float64)
     prediction[
         validation["source_idx"].astype(int), validation["destination_idx"].astype(int)
@@ -2022,16 +2050,30 @@ def _rolling_surge_logistic_result(**kwargs: Any) -> Mapping[str, Any]:
 
 
 def _rolling_fusion_result(**kwargs: Any) -> Mapping[str, Any]:
-    """Fresh target-local Fusion fit, including inherited representation knockouts."""
+    """Fit and score one target-local concatenation Fusion trajectory.
+
+    Args:
+        **kwargs: Managed-run context, selected parameters and artifact paths.
+
+    Returns:
+        Saved checkpoint and prediction artifact metadata.
+
+    Raises:
+        ArtifactError: If inputs, selections or model topology are incompatible.
+        NumericalDivergence: If the fit becomes numerically infeasible.
+    """
     import numpy as np
     import torch
     from Training.deterministic_runtime import configure_torch_runtime
-    from Training.fusion_trainer import FusionTrainer, save_fusion_checkpoint
+    from Training.fusion_trainer import (
+        FUSION_CHECKPOINT_SCHEMA, FusionTrainer, save_fusion_checkpoint,
+    )
     from Tuning.adapters.fusion import FusionAdapter
     from Training.tower_initialization_builder import build_tower_initialization
     from Training.tower_initialization import validate_tower_initialization
     from Evaluation.rolling import NumericalDivergence
 
+    # 1. Resolve active tower initialization and condition-specific training rows.
     payloads = kwargs.get("provider_payloads")
     if not isinstance(payloads, Mapping):
         raise ArtifactError("Fusion rolling requires family-specific provider payloads.")
@@ -2141,9 +2183,10 @@ def _rolling_fusion_result(**kwargs: Any) -> Mapping[str, Any]:
     validation_features, validation_targets = adapter._tensor_batch(
         validation, validation_indices, active_towers=initialization.active_towers,
     )
+    # 2. Score before revealing the target and rebuild the prediction matrix.
     with torch.no_grad():
-        predicted, _, _ = model(validation_features)
-    matrix = np.zeros_like(capability.prediction.prediction_eligible, dtype=np.float64)
+        predicted, _ = model(validation_features)  # [batch_size, 1]
+    matrix = np.zeros_like(capability.prediction.prediction_eligible, dtype=np.float64)  # [source_count, destination_count]
     matrix[validation["source_idx"].astype(int), validation["destination_idx"].astype(int)] = (
         predicted.detach().cpu().numpy().reshape(-1)
         + validation_targets["reference"].detach().cpu().numpy()
@@ -2168,18 +2211,17 @@ def _rolling_fusion_result(**kwargs: Any) -> Mapping[str, Any]:
         )
         prediction_path.parent.mkdir(parents=True, exist_ok=True)
         ledger.to_parquet(prediction_path, index=False)
+    # 3. Publish the exact active checkpoint contract with the prediction.
     result_value = {
         "checkpoint_path": checkpoint_path,
         "tensor_dimensions": {str(name): list(value.shape) for name, value in state.items() if hasattr(value, "shape")},
-        "checkpoint_schema": "methodology_v2_fusion_checkpoint_v1",
+        "checkpoint_schema": FUSION_CHECKPOINT_SCHEMA,
         "checkpoint_components": {
-            name: True for name in (
-                *model.active_towers,
-                *(f"fusion_norm_{family[-1]}" for family in model.active_towers),
-                *( ("gate",) if hasattr(model, "gate") else () ),
-                "tower_a_projection", "beta_logit", "head", "auxiliary_head",
-            )
+            name: True for name in model.fusion_state_components
         },
+        "architecture": "plain_concatenation",
+        "active_towers": list(model.active_towers),
+        "head_input_dim": int(model.head_input_dim),
         "tensor_dtypes": {str(name): str(value.dtype) for name, value in state.items() if hasattr(value, "dtype")},
         "fit_cutoff_year": int(kwargs["train_cutoff_year"]),
         "fresh_fit": True,

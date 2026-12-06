@@ -3,7 +3,7 @@
   "protocol_version": "methodology_v2",
   "run_id": "oecd_temporal_migration",
   "data_root": "Code/Graph_data",
-  "output_root": "Results/oecd_temporal_migration/gated",
+  "output_root": "Results/oecd_temporal_migration/concat",
   "required_data_files": [
     "bilateral_target_flows.npy",
     "bilateral_target_observed_mask.npy",

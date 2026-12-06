@@ -5,14 +5,25 @@ import pytest
 import torch
 from torch_geometric.data import Data
 
-from Models.fusion_parliament import GravityGatedNet
+from Evaluation.run_plan3_gpu_smoke import fusion_parameter_counts
+from Models.fusion_parliament import ConcatFusionNet
 from Models.tower_a import DEFAULT_RESIDUAL_ALPHA, ResidualGATEncoder
 from Models.tower_b import NodeExpertNetwork
 from Models.tower_c import EdgeExpertNetwork
 
 
-def _model(knockout=None, variant="rolling"):
-    """Build a small live-input Fusion model for both training conditions."""
+def _model(knockout: str | None = None, variant: str = "rolling") -> ConcatFusionNet:
+    """Build a small live-input concatenation model for one Fusion topology.
+
+    Args:
+        knockout: Tower family structurally excluded from construction, either
+            ``tower_b``, ``tower_c``, or None.
+        variant: Training condition, ``rolling`` or ``rf_distill``.
+
+    Returns:
+        CPU model with synthetic Tower A graph inputs shaped ``[3, 4]`` node
+        features and Tower B/C sequence lengths 5 and 7.
+    """
     snapshot = Data(
         x=torch.ones((3, 4)),
         edge_index=torch.tensor([[0, 1, 2], [1, 2, 0]]),
@@ -36,10 +47,9 @@ def _model(knockout=None, variant="rolling"):
     )
     tower_b = NodeExpertNetwork(2, 2, 2, 2, 2, 2, dropout=0.0)
     tower_c = EdgeExpertNetwork(4, 3, 4, 7, dropout=0.0)
-    model = GravityGatedNet(
+    return ConcatFusionNet(
         factory_data,
         "cpu",
-        gate_layers=[8],
         head_layers=[8],
         head_dropout=0.0,
         tower_bundle={
@@ -64,16 +74,13 @@ def _model(knockout=None, variant="rolling"):
         },
         variant=variant,
         representation_knockout=knockout,
-        beta_max=0.20,
     )
-    return model
 
 
-def _batch(model, *, count=5):
+def _batch(count: int = 5) -> dict[str, object]:
     """Create live Tower inputs and pair-aligned reference features.
 
     Args:
-        model: Model whose active Tower dimensions determine optional inputs.
         count: Number of paired examples, ``[batch_size]``.
 
     Returns:
@@ -101,102 +108,72 @@ def _batch(model, *, count=5):
         "bs_dst": torch.randn(count, 5, 2),  # [batch_size, 5, 2]
         "c_stat": torch.randn(count, 4),  # [batch_size, 4]
         "c_dyn": torch.randn(count, 7, 3),  # [batch_size, 7, 3]
-        "prob_feats": torch.randn(count, 4),
+        "prob_feats": torch.randn(count, 4),  # [batch_size, 4]
     }
 
 
-def test_tower_a_residual_matches_formula_and_is_norm_bounded():
-    """The Tower A residual stays aligned and norm-bounded."""
-    torch.manual_seed(2)
+def test_full_model_heads_receive_active_representations_then_references() -> None:
+    """Both heads consume active normalized representations in A/B/C order."""
     model = _model().eval()
+    batch = _batch()
     with torch.no_grad():
-        model.beta_logit.fill_(0.7)
-    batch = _batch(model)
-    components = model._fusion_components(batch)
-    expected = (
-        components["beta"]
-        * torch.linalg.vector_norm(components["h_bc"], dim=1, keepdim=True)
-        * components["u_a"]
-        / (torch.linalg.vector_norm(components["u_a"], dim=1, keepdim=True) + model.residual_eps)
-    )
-    torch.testing.assert_close(components["delta_a"], expected)
-    assert torch.all(components["contribution_ratio"] <= model.beta_max + 1e-6)
+        prediction, auxiliary, representations = model.forward_with_representations(batch)
+    expected_order = ("tower_a", "tower_b", "tower_c")
+    assert tuple(representations) == expected_order
+    joined = torch.cat(
+        [representations[family] for family in expected_order] + [batch["prob_feats"]],
+        dim=1,
+    )  # [batch_size, sum(active representation widths) + 4 reference features]
+    assert model.head_input_dim == joined.shape[1]
+    assert model.head[0].in_features == joined.shape[1]
+    assert model.auxiliary_head[0].in_features == joined.shape[1]
+    torch.testing.assert_close(prediction, model.head(joined))
+    torch.testing.assert_close(auxiliary, model.auxiliary_head(joined))
+    assert not hasattr(model, "gate")
+    assert not hasattr(model, "tower_a_projection")
+    assert not hasattr(model, "beta_logit")
+    assert not any("gate" in key or "beta_logit" in key for key in model.state_dict())
 
-    with torch.no_grad():
-        model.tower_a_projection.weight.mul_(1_000_000.0)
-    scaled = model._fusion_components(batch)
-    assert torch.all(scaled["contribution_ratio"] <= model.beta_max + 1e-6)
 
-
-def test_beta_zero_is_exact_bc_parent_and_a_cannot_change_backbone():
-    """A has no backbone path while its residual scale is exactly zero."""
-    torch.manual_seed(3)
-    model = _model().eval()
-    batch = _batch(model)
-    first = model._fusion_components(batch)
-    changed_snapshot = {
-        **batch["tower_a_snapshots"][0].to_dict(),
-        "x": batch["tower_a_snapshots"][0].x * 100.0 + 20.0,
-    }
-    changed_a = {**batch, "tower_a_snapshots": (Data(**changed_snapshot),)}
-    second = model._fusion_components(changed_a)
-    torch.testing.assert_close(first["h_bc"], second["h_bc"])
-    assert torch.count_nonzero(first["delta_a"]) == 0
-    output, _, auxiliary, _ = model.forward_with_representations(batch)
-    manual = model.head(torch.cat([first["h_bc"], batch["prob_feats"]], dim=1))
-    manual_aux = model.auxiliary_head(torch.cat([first["h_bc"], batch["prob_feats"]], dim=1))
-    torch.testing.assert_close(output, manual)
-    torch.testing.assert_close(auxiliary, manual_aux)
+def test_fixed_full_concat_preset_uses_fewer_parameters_than_measured_gated_model() -> None:
+    """The preset concatenation model removes 1,307 trainable gated parameters."""
+    counts = fusion_parameter_counts()
+    assert counts["full"] == 179272
+    assert counts["full"] < 180579
+    assert counts["full"] == 180579 - 1307
 
 
 @pytest.mark.parametrize("condition", ("rolling", "rf_distill"))
 @pytest.mark.parametrize("tower", ("tower_b", "tower_c"))
-def test_knockout_removes_tower_and_sizes_surviving_fusion_path(condition, tower):
-    """Knockouts omit disabled state and train each retained Tower directly."""
+def test_knockout_removes_tower_and_concats_only_survivors(
+    condition: str, tower: str,
+) -> None:
+    """Structural knockouts omit disabled state and train each retained tower."""
     torch.manual_seed(4)
-    knockout = _model(tower, variant=condition).train()
-    with torch.no_grad():
-        knockout.beta_logit.fill_(0.5)
-    batch = _batch(knockout, count=6)
-    parts = knockout._fusion_components(batch)
+    model = _model(tower, variant=condition).train()
+    batch = _batch(count=6)
+    prediction, auxiliary, representations = model.forward_with_representations(batch)
     survivor = "tower_c" if tower == "tower_b" else "tower_b"
     survivor_width = 4 if survivor == "tower_c" else 24
-    assert tower not in knockout.active_towers
-    assert not hasattr(knockout, tower)
-    assert not hasattr(knockout, f"fusion_norm_{tower[-1]}")
-    assert not hasattr(knockout, "gate")
-    assert tower not in parts["boundary_representations"]
-    assert parts["weights"] is None
-    assert set(parts["boundary_representations"]) == set(knockout.active_towers)
-    assert parts["h_bc"].shape == (6, survivor_width)
-    assert knockout.tower_a_projection.in_features == 12
-    assert knockout.tower_a_projection.out_features == survivor_width
-    assert knockout.head[0].in_features == survivor_width + 4
-    assert knockout.auxiliary_head[0].in_features == survivor_width + 4
-    assert all(tower not in key for key in knockout.state_dict())
-    assert torch.count_nonzero(parts["delta_a"]) > 0
-    prediction, _, auxiliary = knockout(batch)
+    assert model.active_towers == ("tower_a", survivor)
+    assert tower not in representations
+    assert tuple(representations) == model.active_towers
+    assert representations[survivor].shape == (6, survivor_width)
+    assert not hasattr(model, tower)
+    assert not hasattr(model, f"fusion_norm_{tower[-1]}")
+    assert not hasattr(model, "gate")
+    assert not hasattr(model, "tower_a_projection")
+    assert not hasattr(model, "beta_logit")
+    assert model.head_input_dim == survivor_width + model.tower_dims["tower_a"] + 4
+    assert model.head[0].in_features == model.head_input_dim
+    assert model.auxiliary_head[0].in_features == model.head_input_dim
+    assert all(tower not in key for key in model.state_dict())
+    assert all("gate" not in key and "beta_logit" not in key for key in model.state_dict())
+    assert prediction.shape == auxiliary.shape == (6, 1)
     (prediction.square().mean() + auxiliary.square().mean()).backward()
-    for family in knockout.active_towers:
+    for family in model.active_towers:
         assert any(
             parameter.grad is not None
             and torch.count_nonzero(parameter.grad) > 0
-            for parameter in getattr(knockout, family).parameters()
+            for parameter in getattr(model, family).parameters()
         ), family
-
-
-def test_residual_branch_is_trainable_after_beta_leaves_zero():
-    """Tower A and its residual projection receive gradients after beta moves."""
-    torch.manual_seed(5)
-    model = _model().train()
-    with torch.no_grad():
-        model.beta_logit.fill_(0.2)
-    batch = _batch(model, count=6)
-    prediction, _, auxiliary, _ = model.forward_with_representations(batch)
-    (prediction.square().mean() + auxiliary.square().mean()).backward()
-    assert model.fusion_norm_a.weight.grad is not None
-    assert torch.count_nonzero(model.fusion_norm_a.weight.grad) > 0
-    assert model.tower_a_projection.weight.grad is not None
-    assert torch.count_nonzero(model.tower_a_projection.weight.grad) > 0
-    assert model.beta_logit.grad is not None
-    assert model.head[0].weight.grad is not None

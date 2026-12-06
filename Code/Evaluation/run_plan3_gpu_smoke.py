@@ -10,7 +10,7 @@ import torch
 import torch.nn.functional as F
 from torch_geometric.data import Data
 
-from Models.fusion_parliament import GravityGatedNet
+from Models.fusion_parliament import ConcatFusionNet
 from Models.tower_a import ResidualGATEncoder
 from Models.tower_b import NodeExpertNetwork
 from Models.tower_c import EdgeExpertNetwork
@@ -88,7 +88,7 @@ def build_smoke_case(
     condition: str = "rolling",
     knockout: str | None = None,
     device: torch.device | str = "cpu",
-) -> tuple[GravityGatedNet, dict[str, Any]]:
+) -> tuple[ConcatFusionNet, dict[str, Any]]:
     """Build one live-graph Fusion model and its active-tower minibatch.
 
     Args:
@@ -160,16 +160,14 @@ def build_smoke_case(
     head_widths = [int(width) for width in FUSION_PRESET["head_geometry"].split("x")]
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(SMOKE_SEED)
-        model = GravityGatedNet(
+        model = ConcatFusionNet(
             factory_data,
             runtime_device,
-            gate_layers=[int(FUSION_PRESET["gate_width"])],
             head_layers=head_widths,
             head_dropout=float(FUSION_PRESET["head_dropout"]),
             variant=condition,
             tower_initialization=tower_initialization,
             representation_knockout=knockout,
-            beta_max=float(FUSION_PRESET["beta_max"]),
         ).to(runtime_device)
 
     # 3. Prepare one varied minibatch; only active B/C feature paths are present.
@@ -223,7 +221,7 @@ def count_trainable_parameters(model: torch.nn.Module) -> int:
 
 
 def fusion_parameter_counts(device: torch.device | str = "cpu") -> dict[str, int]:
-    """Return preset-sized gated-model parameter counts for each topology.
+    """Return preset-sized concatenation-model parameter counts for each topology.
 
     Args:
         device: Device on which to instantiate each model; defaults to CPU.
@@ -238,15 +236,20 @@ def fusion_parameter_counts(device: torch.device | str = "cpu") -> dict[str, int
         key = "full" if knockout is None else f"without_{knockout}"
         results[key] = count_trainable_parameters(model)
         del model
+    if results["full"] != 179272 or results["full"] >= 180579:
+        raise ArtifactError(
+            "The fixed full concatenation preset must have 179272 trainable parameters, "
+            "below the measured gated preset count of 180579."
+        )
     return results
 
 
 def _verify_topology(
-    model: GravityGatedNet,
+    model: ConcatFusionNet,
     knockout: str | None,
     active_towers: tuple[str, ...],
 ) -> dict[str, int]:
-    """Assert structural module, state-key, gate, and width contracts.
+    """Assert structural module, state-key, and concatenation-width contracts.
 
     Args:
         model: A constructed model to inspect.
@@ -257,7 +260,8 @@ def _verify_topology(
         Expected active representation widths keyed by tower family.
 
     Raises:
-        ArtifactError: If an ablated module/state or width remains present.
+        ArtifactError: If an ablated module/state or width remains present or a
+            removed gate/residual parameter is found.
     """
     for family in TOWERS:
         should_exist = family in active_towers
@@ -274,9 +278,15 @@ def _verify_topology(
             name.startswith(f"fusion_norm_{family[-1]}.") for name in state_names
         ):
             raise ArtifactError(f"Disabled tower {family} normalization still has state keys.")
-    expected_gate = "tower_b" in active_towers and "tower_c" in active_towers
-    if hasattr(model, "gate") != expected_gate:
-        raise ArtifactError("Gate presence disagrees with the active B/C representation set.")
+    if any(hasattr(model, attribute) for attribute in (
+        "gate", "tower_a_projection", "beta_logit", "beta_max",
+    )):
+        raise ArtifactError("Concatenation Fusion retained a removed gate or residual parameter.")
+    if any(
+        any(token in name for token in ("gate", "beta_logit", "tower_a_projection"))
+        for name in model.state_dict()
+    ):
+        raise ArtifactError("Concatenation Fusion state contains removed gate or residual keys.")
     if knockout is not None and model.representation_knockout_contract().get("removed_from_model") is not True:
         raise ArtifactError("Structural knockout contract did not mark the tower as removed.")
 
@@ -288,18 +298,13 @@ def _verify_topology(
         "tower_c": int(TOWER_PRESETS["tower_c"]["hidden_dim"]),
     }
     active_widths = {family: widths[family] for family in active_towers}
-    expected_backbone = sum(active_widths[family] for family in ("tower_b", "tower_c") if family in active_widths)
-    expected_head_input = expected_backbone + 4
+    expected_head_input = sum(active_widths.values()) + 4
     if model.tower_dims != active_widths or model.total_raw != sum(active_widths.values()):
         raise ArtifactError("Fusion representation widths do not match the active towers.")
-    if model.bc_raw != expected_backbone:
-        raise ArtifactError("Fusion B/C width does not match the surviving representations.")
-    if model.head[0].in_features != expected_head_input:
+    if model.head_input_dim != expected_head_input or model.head[0].in_features != expected_head_input:
         raise ArtifactError("Primary head input width does not match active representations and references.")
     if model.auxiliary_head[0].in_features != expected_head_input:
         raise ArtifactError("Auxiliary head input width does not match active representations and references.")
-    if model.tower_a_projection.in_features != widths["tower_a"] or model.tower_a_projection.out_features != expected_backbone:
-        raise ArtifactError("Tower A residual projection does not match active Fusion widths.")
     return active_widths
 
 
@@ -340,13 +345,24 @@ def _exercise_case(
     reference_log = batch["prob_feats"][:, :1]  # [batch, 1]
     auxiliary_coefficient = float(FUSION_PRESET["auxiliary_absolute_log_coefficient"])
     kd_coefficient = float(FUSION_PRESET["kd_coefficient"])
-    final_outputs: tuple[torch.Tensor, torch.Tensor | None, torch.Tensor, dict[str, torch.Tensor]] | None = None
+    final_outputs: tuple[torch.Tensor, torch.Tensor, dict[str, torch.Tensor]] | None = None
 
     # A first step learns the initially zero residual scale; the second verifies
-    # gradients reach Tower A as well as every retained B/C encoder.
+    # gradients reach every active tower through plain concatenation.
+    model.eval()
+    with torch.no_grad():
+        check_raw, check_auxiliary, check_representations = model.forward_with_representations(batch)
+        joined = torch.cat(
+            [check_representations[family] for family in active_towers]
+            + [batch["prob_feats"]],
+            dim=1,
+        )  # [batch, active representation width + 4 reference features]
+        torch.testing.assert_close(check_raw, model.head(joined))
+        torch.testing.assert_close(check_auxiliary, model.auxiliary_head(joined))
+    model.train()
     for step in range(2):
         optimizer.zero_grad(set_to_none=True)
-        raw_shock, gate_weights, auxiliary, representations = model.forward_with_representations(batch)
+        raw_shock, auxiliary, representations = model.forward_with_representations(batch)
         if not isinstance(representations, dict) or set(representations) != set(active_towers):
             raise ArtifactError("Forward returned a representation for an inactive tower or omitted an active one.")
         if raw_shock.shape != (batch_size, 1) or auxiliary.shape != (batch_size, 1):
@@ -358,12 +374,6 @@ def _exercise_case(
             raise ArtifactError("Fusion predictions contain non-finite values.")
         if any(torch.isfinite(value).logical_not().any() for value in representations.values()):
             raise ArtifactError("Fusion representations contain non-finite values.")
-        if gate_weights is None:
-            if knockout is None:
-                raise ArtifactError("Full Fusion unexpectedly returned no B/C gate weights.")
-        elif gate_weights.shape != (batch_size, 2) or not torch.isfinite(gate_weights).all():
-            raise ArtifactError("Fusion gate weights are malformed or non-finite.")
-
         shock_loss = F.smooth_l1_loss(raw_shock, target_log - reference_log)
         auxiliary_loss = F.mse_loss(auxiliary, target_log)
         loss = shock_loss + auxiliary_coefficient * auxiliary_loss
@@ -388,8 +398,10 @@ def _exercise_case(
                     raise ArtifactError("Fusion contains a non-finite parameter gradient.")
         torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0, error_if_nonfinite=True)
         optimizer.step()
-        final_outputs = (raw_shock.detach(), gate_weights.detach() if gate_weights is not None else None,
-                         auxiliary.detach(), {key: value.detach() for key, value in representations.items()})
+        final_outputs = (
+            raw_shock.detach(), auxiliary.detach(),
+            {key: value.detach() for key, value in representations.items()},
+        )
 
     torch_device = next(model.parameters()).device
     if torch_device != device:
@@ -411,10 +423,9 @@ def _exercise_case(
         "active_towers": list(active_towers),
         "active_representation_widths": active_widths,
         "head_input_width": int(model.head[0].in_features),
-        "gate_used": hasattr(model, "gate"),
-        "gate_weights_shape": list(final_outputs[1].shape) if final_outputs[1] is not None else None,
+        "fusion_method": "plain_concatenation",
         "prediction_shape": list(final_outputs[0].shape),
-        "auxiliary_shape": list(final_outputs[2].shape),
+        "auxiliary_shape": list(final_outputs[1].shape),
         "trainable_parameters": count_trainable_parameters(model),
         "tower_parameter_updates": updated_towers,
         "loss_finite": True,
@@ -442,6 +453,7 @@ def run_cpu_smoke() -> dict[str, Any]:
     ]
     return {
         "device": str(device),
+        "architecture": "plain_concatenation",
         "cases": cases,
         "parameter_counts": fusion_parameter_counts(device),
         "test_fixture": True,
@@ -473,7 +485,8 @@ def run_gpu_smoke() -> dict[str, Any]:
     ]
     torch.cuda.synchronize(device)
     return {
-        "schema_version": "scientific_plan3_live_gpu_smoke_v2",
+        "schema_version": "scientific_plan3_live_gpu_smoke_v3",
+        "architecture": "plain_concatenation",
         "logical_device": str(device),
         "visible_device_count": visible_count,
         "visible_device_name": torch.cuda.get_device_name(device),

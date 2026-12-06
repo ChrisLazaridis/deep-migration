@@ -257,6 +257,25 @@ def _validate_unit_identity(
     initialization: Mapping[str, Any] | None = None,
     teacher_hash: str | None = None,
 ) -> None:
+    """Reject completed artifacts that differ from their selected run unit.
+
+    Args:
+        payload: Previously published model manifest.
+        family: Model family being resumed or skipped.
+        condition: Selected Fusion condition, or None for a tower.
+        seed: Expected model initialization seed.
+        selected: Typed selected parameters for this family.
+        budget: Expected final epoch budget for this unit.
+        scope: Final training capability and data identity.
+        feature_hash: Expected feature/preprocessor identity.
+        plan2_source_tree_hash: Expected implementation identity.
+        tower_bundle_hash: Expected TowerStateBundle identity for Fusion.
+        initialization: Expected Fusion paired initialization metadata.
+        teacher_hash: Expected RF teacher identity for distillation.
+
+    Raises:
+        ArtifactError: If any artifact identity or architecture differs.
+    """
     expected = {
         "family": family,
         "condition": condition,
@@ -285,9 +304,15 @@ def _validate_unit_identity(
         raise ArtifactError("Completed unit data/feature hashes mismatch.")
     if family == "fusion":
         if payload.get("fusion_checkpoint_schema") != (
-            "scientific_final_fusion_checkpoint_v1"
+            "scientific_final_fusion_checkpoint_v2"
         ):
             raise ArtifactError("Completed Fusion checkpoint schema mismatch.")
+        if payload.get("fusion_architecture") != "plain_concatenation":
+            raise ArtifactError("Completed Fusion architecture is incompatible.")
+        if tuple(payload.get("active_towers", ())) != (
+            "tower_a", "tower_b", "tower_c",
+        ):
+            raise ArtifactError("Completed Fusion active tower set is incompatible.")
         if payload.get("condition_reference_semantics") != (
             "rolling_five_year_reference_log"
         ):

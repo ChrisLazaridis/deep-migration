@@ -1,6 +1,6 @@
 """Canonical paired Fusion HPO adapter.
 
-This adapter uses the repository's ``GravityGatedNet`` and real selected
+This adapter uses the repository's ``ConcatFusionNet`` and real selected
 Tower A/B/C states.  Validation truth remains behind the orchestration scorer.
 """
 from __future__ import annotations
@@ -14,7 +14,7 @@ import torch
 import torch.nn.functional as F
 
 from Models.fusion_parliament import (
-    GravityGatedNet,
+    ConcatFusionNet,
     fusion_objective_targets,
     masked_rf_distillation_loss,
 )
@@ -239,16 +239,29 @@ class FusionAdapter(ConcreteAdapter):
     def _new_model(
         self, config: Mapping[str, Any], condition: str,
         representation_knockout: str | None = None,
-    ) -> GravityGatedNet:
+    ) -> ConcatFusionNet:
+        """Construct the selected concatenation model for one condition.
+
+        Args:
+            config: Selected Fusion parameters including derived head widths.
+            condition: ``rolling`` or ``rf_distill`` training condition.
+            representation_knockout: Optional Tower B or C omitted at creation.
+
+        Returns:
+            Model on the adapter device with only active tower modules.
+
+        Raises:
+            ValueError: If the training condition is unknown.
+            ArtifactError: If the requested knockout is invalid.
+        """
         if condition not in {"rolling", "rf_distill"}:
             raise ValueError(condition)
         if representation_knockout is not None and representation_knockout not in KNOCKOUT_TOWERS:
             raise ArtifactError("Unknown Fusion representation knockout.")
         config = normalize_fusion_parameters(config)
-        return GravityGatedNet(
+        return ConcatFusionNet(
             self._factory_data(),
             self.torch_device,
-            gate_layers=[int(config["gate_width"])],
             head_layers=[int(config["head_1"]), int(config["head_2"])],
             head_dropout=float(config["head_dropout"]),
             init_weight=0.0,
@@ -258,7 +271,15 @@ class FusionAdapter(ConcreteAdapter):
             representation_knockout=representation_knockout,
         ).to(self.torch_device)
 
-    def _tower_a_cache(self, model: GravityGatedNet) -> dict[int, torch.Tensor]:
+    def _tower_a_cache(self, model: ConcatFusionNet) -> dict[int, torch.Tensor]:
+        """Cache Tower A embeddings by snapshot for row materialization.
+
+        Args:
+            model: Concatenation model with the selected Tower A state.
+
+        Returns:
+            CPU float tensors, [num_nodes, tower_a_width], keyed by snapshot.
+        """
         cache = {}
         model.tower_a.eval()
         with torch.no_grad():
@@ -267,13 +288,13 @@ class FusionAdapter(ConcreteAdapter):
                     snapshot.x.to(self.torch_device),
                     snapshot.edge_index.to(self.torch_device),
                     snapshot.edge_attr.to(self.torch_device),
-                ).detach().cpu()
+                ).detach().cpu()  # [num_nodes, tower_a_width]
         return cache
 
     def _materialize_samples(
         self,
         fold: FoldAdapterCapability,
-        model: GravityGatedNet,
+        model: ConcatFusionNet,
         *,
         validation: bool,
     ) -> dict[str, np.ndarray]:
@@ -285,7 +306,10 @@ class FusionAdapter(ConcreteAdapter):
             validation: Whether rows come from the held-out fold.
 
         Returns:
-            Numpy row arrays containing active Tower inputs and shared targets.
+            Row arrays for ``N`` samples. Targets/references and index metadata
+            are [N]; Tower A embeddings are [N, width], active Tower B histories
+            are [N, sequence_length, feature_width], and active Tower C dynamics
+            are [N, sequence_length, feature_width].
 
         Raises:
             ArtifactError: If no rows have complete active Tower history.
@@ -309,12 +333,13 @@ class FusionAdapter(ConcreteAdapter):
             block_names.extend(("c_stat", "c_dyn"))
         blocks: dict[str, list[np.ndarray]] = {key: [] for key in block_names}
         target_indices = (train_count,) if validation else range(minimum_history, train_count)
+        # 2. Build each target-year row inventory from causal state only.
         for target_index in target_indices:
             if validation:
-                rows, cols = np.where(fold.prediction.prediction_eligible)
-                true_log = np.full(len(rows), np.nan, dtype=np.float32)
-                previous_flow = fold.prediction.state_before[rows, cols]
-                history = fold.training.finite_state[-5:, rows, cols]
+                rows, cols = np.where(fold.prediction.prediction_eligible)  # [batch_rows]
+                true_log = np.full(len(rows), np.nan, dtype=np.float32)  # [batch_rows]
+                previous_flow = fold.prediction.state_before[rows, cols]  # [batch_rows]
+                history = fold.training.finite_state[-5:, rows, cols]  # [5, batch_rows]
                 year = fold.validation_year
                 snapshot_index = train_count
             else:
@@ -325,19 +350,20 @@ class FusionAdapter(ConcreteAdapter):
                     & np.isfinite(fold.training.raw_targets[target_index])
                     & np.isfinite(fold.training.raw_targets[target_index - 1])
                 )
-                rows, cols = np.where(eligible)
+                rows, cols = np.where(eligible)  # [batch_rows]
                 if not len(rows):
                     continue
                 true_log = np.log1p(
                     fold.training.raw_targets[target_index, rows, cols]
-                ).astype(np.float32)
+                ).astype(np.float32)  # [batch_rows]
                 previous_flow = fold.training.raw_targets[target_index - 1, rows, cols]
                 history = fold.training.finite_state[
                     target_index - 5:target_index, rows, cols
-                ]
+                ]  # [5, batch_rows]
                 year = fold.training.years[target_index]
                 snapshot_index = target_index - 1
-            reference = np.log1p(np.maximum(history, 0.0)).mean(axis=0).astype(np.float32)
+            # 3. Materialize normalized feature histories for active modules.
+            reference = np.log1p(np.maximum(history, 0.0)).mean(axis=0).astype(np.float32)  # [batch_rows]
             previous_log = np.log1p(np.maximum(previous_flow, 0.0)).astype(np.float32)
             z = tower_a[snapshot_index].numpy()
             blocks["z_a_src"].append(z[rows])
@@ -377,7 +403,7 @@ class FusionAdapter(ConcreteAdapter):
             )
         if not blocks["source_idx"]:
             raise ArtifactError("Fusion has no eligible rows with complete tower histories.")
-        return {key: np.concatenate(value, axis=0) for key, value in blocks.items()}
+        return {key: np.concatenate(value, axis=0) for key, value in blocks.items()}  # [num_samples, ...]
 
     def _teacher_targets(self, data: Mapping[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
         if self.teacher_frame is None:
@@ -493,7 +519,22 @@ class FusionAdapter(ConcreteAdapter):
         checkpoint_epochs: Sequence[int],
         rf_config: Mapping[str, Any] | None = None,
     ):
-        """Fit both conditions through one full-state canonical trainer."""
+        """Fit rolling and distillation from one paired initialization.
+
+        Args:
+            fold: Target-free expanding fold inputs and scoring contract.
+            config: Complete selected concatenation Fusion parameters.
+            model_seed: Seed shared by initialization and replay order.
+            checkpoint_epochs: Post-burn-in states to evaluate.
+            rf_config: Must be absent because the RF configuration is resolved
+                separately for the teacher artifact.
+
+        Returns:
+            Per-condition trajectories and paired initialization diagnostics.
+
+        Raises:
+            ArtifactError: If parameters, RF inputs, or fold state are invalid.
+        """
         if rf_config is not None:
             raise ArtifactError(
                 "Fusion student adapters may not receive an RF configuration."
@@ -501,12 +542,9 @@ class FusionAdapter(ConcreteAdapter):
         config = normalize_fusion_parameters(config)
         seed_everything(model_seed)
         initialization = self._validate_tower_initialization(fold, seed=int(model_seed))
-        required = {
-            "gate_width", "head_geometry", "head_1", "head_2", "head_dropout",
-            "weight_decay", "cagrad_alpha", "entropy_coefficient",
-            "auxiliary_absolute_log_coefficient", "burn_in_epochs", "kd_coefficient",
-            "tower_a_lr", "tower_b_lr", "tower_c_lr", "fusion_lr", "beta_max",
-        }
+        from Tuning.fusion import FUSION_SEARCH_SPACE
+
+        required = set(FUSION_SEARCH_SPACE) | {"head_1", "head_2"}
         if not required <= set(config):
             raise ArtifactError(
                 f"Fusion configuration missing locked fields: {sorted(required - set(config))}"
@@ -587,28 +625,44 @@ class FusionAdapter(ConcreteAdapter):
         }
 
         def trajectories(result: Any, condition: str, validation_batch: Mapping[str, Any]):
+            """Reconstruct scored validation trajectories from saved states.
+
+            Args:
+                result: Completed condition fit with epoch checkpoint states.
+                condition: ``rolling`` or ``rf_distill``.
+                validation_batch: Target-free row inputs, including references.
+
+            Returns:
+                Epoch-indexed trajectories scored through the fold adapter.
+            """
+            # 1. Run each checkpoint through the same active model topology.
             model = trainer.new_model(config, condition)
             output = {}
             for epoch, state in result.checkpoints.items():
                 model.load_state_dict(state, strict=True)
                 model.eval()
                 with torch.no_grad():
-                    predicted, _, _ = model(validation_batch)
+                    predicted, _ = model(validation_batch)  # [batch_size, 1]
+                # 2. Reconstruct the fold matrix from residual plus reference.
                 matrix = np.zeros(
                     fold.prediction.prediction_eligible.shape, dtype=np.float64
-                )
+                )  # [source_count, destination_count]
                 matrix[
                     validation["source_idx"].astype(int),
                     validation["destination_idx"].astype(int),
                 ] = (
                     predicted.detach().cpu().numpy().reshape(-1)
                     + validation_batch["reference"].detach().cpu().numpy().astype(np.float64)
-                )
+                )  # [batch_size]
+                # 3. Preserve architecture and pairing diagnostics with each score.
                 output[int(epoch)] = self._trajectory(
                     matrix, fold, state,
                     diagnostics={
                         "family": "fusion",
-                        "canonical_model_class": "Models.fusion_parliament.GravityGatedNet",
+                        "canonical_model_class": "Models.fusion_parliament.ConcatFusionNet",
+                        "architecture": "plain_concatenation",
+                        "active_towers": list(model.active_towers),
+                        "head_input_dim": int(model.head_input_dim),
                         "condition": condition,
                         "cagrad_invoked": True,
                         "cagrad_task_count": int(

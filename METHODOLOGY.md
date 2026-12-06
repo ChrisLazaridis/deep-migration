@@ -52,14 +52,14 @@ Tower C uses bilateral resistance, geographic, policy, stock, and state-related 
 
 ### Fusion
 
-Fusion on `main` learns a gate over the concatenated B/C backbone and adds a bounded residual from Tower A. Both prediction heads read the fused representation and the rolling-reference features.
+Fusion concatenates the normalized representations of active towers in A/B/C order. Both prediction heads read this concatenation and the rolling-reference features.
 
 Two Fusion training conditions are implemented:
 
 - `rolling`
 - `rf_distill`
 
-The controlled experiments remove Tower B or Tower C under each Fusion training condition. A removed tower contributes no module, weights, or representation to the ablated fit. The surviving B/C representation goes directly to the residual fusion path, and the projection and head input sizes follow its width. Tower A participates in each condition.
+The controlled experiments remove Tower B or Tower C under each Fusion training condition. A removed tower contributes no module, weights, or representation to the ablated fit. Both head input sizes follow the remaining representation widths. Tower A participates in each condition.
 
 The committed reporting tables describe the historical thesis runs. Corrected runs have their own output directory.
 
@@ -80,7 +80,7 @@ Hyperparameter optimization uses only the historical development folds. The benc
 
 Tower A/B/C and Fusion default to versioned design settings. Their respective budgets are 100, 50, and 100 epochs for the towers and 25 burn-in plus 50 post-burn-in epochs for each Fusion condition. The archived reports do not provide the selected settings from the thesis runs.
 
-Optional neural HPO uses paired Fusion proposals and chooses a winner for each condition. The final fits use those selections when the complete compatible neural set is available. The resolved selection source and epoch budgets are recorded with the rolling roster.
+Optional neural HPO uses paired concatenation Fusion proposals and chooses a winner for each condition. The final fits use those selections when the complete compatible neural set is available. The resolved selection source and epoch budgets are recorded with the rolling roster.
 
 ## Rolling Evaluation
 

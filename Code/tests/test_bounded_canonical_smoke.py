@@ -32,6 +32,11 @@ TARGET_YEARS = (2019, 2020, 2021, 2022, 2023)
 
 
 def _selected_configurations() -> dict[str, dict[str, Any]]:
+    """Return minimal selected comparison and concat configurations.
+
+    Returns:
+        Test-only selections keyed by model family and Fusion condition.
+    """
     rf = {
         "n_estimators": 1000,
         "criterion": "squared_error",
@@ -57,12 +62,12 @@ def _selected_configurations() -> dict[str, dict[str, Any]]:
         },
         "fusion:rolling": {
             "selected_configuration_name": "synthetic_fusion_rolling",
-            "selected_parameters": {"beta_max": 0.2},
+            "selected_parameters": {"head_geometry": "64x32"},
             "final_epoch_budget": 1,
         },
         "fusion:rf_distill": {
             "selected_configuration_name": "synthetic_fusion_rf_distill",
-            "selected_parameters": {"beta_max": 0.2},
+            "selected_parameters": {"head_geometry": "64x32"},
             "final_epoch_budget": 1,
         },
     }

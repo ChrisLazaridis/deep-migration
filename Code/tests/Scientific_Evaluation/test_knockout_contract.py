@@ -12,14 +12,22 @@ from Comparison.contracts import (
     PARENT_FUSION_CONDITIONS,
     knockout_roster,
 )
-from Models.fusion_parliament import GravityGatedNet
+from Models.fusion_parliament import ConcatFusionNet
 from Models.tower_a import DEFAULT_RESIDUAL_ALPHA, ResidualGATEncoder
 from Models.tower_b import NodeExpertNetwork
 from Models.tower_c import EdgeExpertNetwork
 
 
 def _model(knockout=None, variant="rolling"):
-    """Build a small live-input model with explicit Tower initialization."""
+    """Build a CPU concatenation model with explicit Tower initialization.
+
+    Args:
+        knockout: Structurally excluded Tower B/C family, or None.
+        variant: Fusion condition, either ``rolling`` or ``rf_distill``.
+
+    Returns:
+        Model with live synthetic graph and history inputs.
+    """
     snapshot = Data(
         x=torch.ones((3, 4)),
         edge_index=torch.tensor([[0, 1, 2], [1, 2, 0]]),
@@ -66,10 +74,9 @@ def _model(knockout=None, variant="rolling"):
             },
         },
     }
-    model = GravityGatedNet(
+    model = ConcatFusionNet(
         data,
         "cpu",
-        gate_layers=[8],
         head_layers=[8],
         head_dropout=0.0,
         variant=variant,
@@ -92,33 +99,44 @@ def test_knockout_removes_disabled_module_and_representation(condition, tower):
     assert model.active_towers == ("tower_a", survivor)
     assert not hasattr(model, tower)
     assert not hasattr(model, f"fusion_norm_{tower[-1]}")
-    assert not hasattr(model, "gate")
     assert tower not in components["boundary_representations"]
     assert set(components["boundary_representations"]) == set(model.active_towers)
-    assert components["weights"] is None
-    assert components["h_bc"].shape == (2, width)
-    assert model.tower_a_projection.in_features == 12
-    assert model.tower_a_projection.out_features == width
-    assert model.head[0].in_features == width + 4
-    assert model.auxiliary_head[0].in_features == width + 4
+    assert components["fused"].shape == (2, model.total_raw)
+    assert components["fused"].shape[1] == model.tower_dims["tower_a"] + width
+    assert model.head_input_dim == model.tower_dims["tower_a"] + width + 4
+    assert model.head[0].in_features == model.head_input_dim
+    assert model.auxiliary_head[0].in_features == model.head_input_dim
+    assert not hasattr(model, "gate")
+    assert not hasattr(model, "tower_a_projection")
+    assert not hasattr(model, "beta_logit")
     assert all(tower not in key for key in model.state_dict())
-    assert model.last_representation_knockout_diagnostics[
-        "inactive_tower_has_representation"
-    ] is False
+    diagnostics = model.last_representation_knockout_diagnostics
+    assert diagnostics["architecture"] == "plain_concatenation"
+    assert diagnostics["active_towers"] == ["tower_a", survivor]
+    assert diagnostics["head_input_dim"] == model.head_input_dim
+    assert diagnostics["inactive_tower_has_representation"] is False
 
 
-def test_parent_fusion_keeps_tower_a_active_and_functional():
-    """The complete model preserves the learned B/C gate and Tower A path."""
+def test_parent_fusion_concatenates_all_active_towers_and_references():
+    """The complete model concatenates A/B/C representations before references."""
     parent = _model(None)
     batch = _live_batch()
     with torch.no_grad():
-        parent_components = parent._fusion_components(batch)
-        parent_result = parent.forward_with_representations(batch)
-    assert parent_result[0].shape == (2, 1)
+        prediction, auxiliary, representations = parent.forward_with_representations(batch)
+    assert prediction.shape == auxiliary.shape == (2, 1)
     assert parent.representation_knockout is None
     assert parent.active_towers == ("tower_a", "tower_b", "tower_c")
-    assert hasattr(parent, "gate")
-    assert torch.count_nonzero(parent_components["boundary_representations"]["tower_a"]) > 0
+    assert tuple(representations) == parent.active_towers
+    joined = torch.cat(
+        [representations[family] for family in parent.active_towers] + [batch["prob_feats"]],
+        dim=1,
+    )  # [batch_size, concatenated A/B/C widths + 4 reference features]
+    torch.testing.assert_close(prediction, parent.head(joined))
+    torch.testing.assert_close(auxiliary, parent.auxiliary_head(joined))
+    assert not hasattr(parent, "gate")
+    assert not hasattr(parent, "tower_a_projection")
+    assert not hasattr(parent, "beta_logit")
+    assert torch.count_nonzero(representations["tower_a"]) > 0
     assert any(parameter.requires_grad for parameter in parent.tower_a.parameters())
 
 

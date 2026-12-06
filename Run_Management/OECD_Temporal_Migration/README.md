@@ -1,6 +1,6 @@
 # OECD migration experiment runner
 
-The runner keeps temporary files, logs, status, process records, and caches under the checkout's ignored `.runtime/oecd_temporal_migration/` directory. The default experiment output is `Results/oecd_temporal_migration/gated/`. Set `TMP_ROOT` only to a child of the repository root. The concatenation branch uses its own experiment tag and output directory.
+The runner keeps temporary files, logs, status, process records, and caches under the checkout's ignored `.runtime/oecd_temporal_migration/concat/` directory. The default experiment output is `Results/oecd_temporal_migration/concat/`. Set `TMP_ROOT` only to a child of the repository root.
 
 ## DGX GPU policy
 

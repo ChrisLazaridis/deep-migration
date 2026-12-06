@@ -41,7 +41,15 @@ def write_fixture_record(path: Path | str, payload: dict[str, Any]) -> Path:
 
 
 def run_bounded_final_smoke(root: Path | str) -> dict[str, Any]:
-    """Run one tiny CPU seed through fixed tower + paired Fusion contracts."""
+    """Run one tiny CPU seed through fixed tower and paired Fusion contracts.
+
+    Args:
+        root: Directory for synthetic model checkpoints and result artifacts.
+
+    Returns:
+        The fixture's checkpoint, initialization, and result metadata.
+    """
+    # 1. Train and bundle one seed's fixture towers.
     from Training.final_trainers.towers import train_final_tower_fixture_only
     from Training.final_trainers.fusion import train_paired_fusion_fixture_only
 
@@ -87,6 +95,7 @@ def run_bounded_final_smoke(root: Path | str) -> dict[str, Any]:
     )
     bundle_root = weights / "towers" / str(seed)
     write_final_tower_bundle(bundle_root / "tower_bundle.json", bundle)
+    # 2. Record the shared initialization and train the paired fixture models.
     model = torch.nn.Linear(2, 1)
     initial_record = build_initialization_record(
         seed=seed, state=cpu_state_dict(model), tower_bundle_hash=bundle.bundle_hash,
@@ -99,7 +108,7 @@ def run_bounded_final_smoke(root: Path | str) -> dict[str, Any]:
     initialization = load_initialization(init_root)
     fusion_config = {
         "tower_a_lr": 0.001, "tower_b_lr": 0.001,
-        "tower_c_lr": 0.001, "fusion_lr": 0.01, "beta_max": 0.1,
+        "tower_c_lr": 0.001, "fusion_lr": 0.01,
         "weight_decay": 0.0, "burn_in_epochs": 0,
         "rolling_post_burn_in_epochs": 1, "rf_distill_post_burn_in_epochs": 1,
         "kd_coefficient": 0.1,

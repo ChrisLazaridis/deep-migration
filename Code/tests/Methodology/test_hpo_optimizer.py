@@ -7,20 +7,18 @@ from Tuning.fusion import (
     score_fusion_candidate,
     select_fusion_candidate,
 )
-from Models.fusion_parliament import GravityGatedNet
 from test_fusion_residual import _batch, _model
 
 
 def _parameters():
+    """Return the complete concatenation fixture used by optimizer checks."""
     return {
         "tower_a_lr": 1e-4,
         "tower_b_lr": 2e-4,
         "tower_c_lr": 3e-4,
         "fusion_lr": 1e-3,
-        "beta_max": 0.20,
         "weight_decay": 1e-6,
         "cagrad_alpha": 0.4,
-        "entropy_coefficient": 0.01,
         "auxiliary_absolute_log_coefficient": 0.1,
         "kd_coefficient": 0.3,
     }
@@ -40,6 +38,7 @@ def _rows(wape, log_mae):
 
 
 def test_optimizer_groups_are_disjoint_and_all_towers_trainable():
+    """The optimizer owns every trainable tower and fusion-head parameter once."""
     model = _model()
     optimizer = build_fusion_optimizer(model, _parameters())
     names = [group["name"] for group in optimizer.param_groups]
@@ -53,14 +52,11 @@ def test_optimizer_groups_are_disjoint_and_all_towers_trainable():
     assert all(parameter.requires_grad for parameter in parameters)
 
 
-def test_live_tower_a_path_receives_gradients_after_beta_update():
+def test_plain_concatenation_trains_every_active_tower():
+    """Direct concatenation sends useful gradients into all active encoders."""
     torch.manual_seed(6)
     model = _model().train()
-    model._tower_representations = __import__("types").MethodType(
-        GravityGatedNet._tower_representations, model
-    )
     optimizer = build_fusion_optimizer(model, _parameters())
-    snapshot = model.tower_a
     graph = {
         "tower_a_x": torch.randn(3, 4),
         "tower_a_edge_index": torch.tensor([[0, 1, 2], [1, 2, 0]]),
@@ -73,20 +69,17 @@ def test_live_tower_a_path_receives_gradients_after_beta_update():
         "c_stat": torch.randn(6, 4), "c_dyn": torch.randn(6, 7, 3),
         "prob_feats": torch.randn(6, 4),
     }
-    # The first exact-zero-beta update moves beta; the second proves Tower A and
-    # its projection receive the intended live Fusion gradient.
     for _ in range(2):
         optimizer.zero_grad(set_to_none=True)
-        prediction, _, auxiliary = model(graph)
+        prediction, auxiliary = model(graph)
         (prediction.square().mean() + auxiliary.square().mean()).backward()
         optimizer.step()
-    assert model.beta_logit.grad is not None and torch.count_nonzero(model.beta_logit.grad) > 0
-    assert model.tower_a_projection.weight.grad is not None
-    assert torch.count_nonzero(model.tower_a_projection.weight.grad) > 0
-    assert snapshot.project_in.weight.grad is not None
-    assert torch.count_nonzero(snapshot.project_in.weight.grad) > 0
-    assert model.tower_b.gru_econ.weight_ih_l0.grad is not None
-    assert model.tower_c.gru.weight_ih_l0.grad is not None
+    for family in model.active_towers:
+        assert any(
+            parameter.grad is not None
+            and torch.count_nonzero(parameter.grad) > 0
+            for parameter in getattr(model, family).parameters()
+        ), family
     assert model.head[0].weight.grad is not None
 
 

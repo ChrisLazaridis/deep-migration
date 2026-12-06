@@ -1,6 +1,6 @@
 """Fixed neural experiment settings chosen from the checked-in search spaces."""
 
-FUSION_ARCHITECTURE = "gated"
+FUSION_ARCHITECTURE = "concat"
 NEURAL_PRESET_VERSION = "conservative_v1"
 
 # The small checked-in smoke configuration supplies the starting parameters.
@@ -50,17 +50,14 @@ TOWER_PRESETS = {
 TOWER_EPOCHS = {"tower_a": 100, "tower_b": 50, "tower_c": 100}
 
 FUSION_PRESET = {
-    "gate_width": 8,
     "head_geometry": "64x32",
     "head_dropout": 0.1,
     "tower_a_lr": 1e-5,
     "tower_b_lr": 1e-5,
     "tower_c_lr": 1e-5,
     "fusion_lr": 3e-4,
-    "beta_max": 0.1,
     "weight_decay": 1e-7,
     "cagrad_alpha": 0.2,
-    "entropy_coefficient": 0.0,
     "auxiliary_absolute_log_coefficient": 0.03,
     "burn_in_epochs": 25,
     "kd_coefficient": 0.1,
