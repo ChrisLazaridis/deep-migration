@@ -28,7 +28,7 @@ from Scientific_Protocol.artifacts import (
 from Scientific_Protocol.constants import SAMPLER_SEED
 from Training.methodology_device import resolve_device
 from Training.providers import CutoffFeatureProvider, validate_provider_payload
-from Tuning.families import validate_hpo_family
+from Tuning.families import SURGE_C_VALUES, validate_hpo_family
 from Tuning.fusion import (
     score_fusion_candidate,
     select_fusion_candidate,
@@ -43,7 +43,10 @@ from Tuning.runners import (
 from Tuning.search_spaces import suggest_minakawa_parameters, suggest_parameters
 from configs.methodology import ExperimentConfig, HPOFold, load_experiment_config
 from Scientific_Protocol.selection import select_rf_shortlist
-from Tuning.selection_registry import registry_path, selection_record, write_selection_registry
+from Tuning.neural_presets import FUSION_ARCHITECTURE
+from Tuning.selection_registry import (
+    fusion_hpo_training_inputs, registry_path, selection_record, write_selection_registry,
+)
 
 
 CANONICAL_FOLDS = (
@@ -193,6 +196,29 @@ def validation_summary(
     family: str,
     device: Mapping[str, Any],
 ) -> dict[str, Any]:
+    """Describe the selected family protocol for a validation or dry run.
+
+    Args:
+        config: Frozen experiment configuration.
+        family: HPO family key.
+        device: Resolved device metadata.
+
+    Returns:
+        JSON-compatible protocol metadata without fitting a model.
+    """
+    if family == "surge_logistic":
+        return {
+            "schema_version": "canonical_hpo_v1",
+            "family": family,
+            "folds": [asdict(fold) for fold in config.hpo_folds],
+            "phases": ["expanding_development_folds"],
+            "candidates": list(SURGE_C_VALUES),
+            "selection_metric": "mean_observed_lag_surge_f1",
+            "probability_threshold": 0.5,
+            "class_weight": "balanced",
+            "tie_break": "smallest_C",
+            "device": dict(device),
+        }
     summary = {
         "schema_version": "canonical_hpo_v1",
         "family": family,
@@ -221,9 +247,10 @@ def validation_summary(
 
 
 def _study_suffix(family: str, condition: str | None) -> str:
+    """Return a study name suffix for a family and optional Fusion condition."""
     suffix = family if condition is None else f"{family}_{condition}"
     if family == "fusion":
-        suffix = f"{suffix}_tower_a_gather_{FUSION_TOWER_A_GATHER_IMPL}"
+        suffix = f"{suffix}_{FUSION_ARCHITECTURE}_tower_a_gather_{FUSION_TOWER_A_GATHER_IMPL}"
         suffix = f"{suffix}_torch_determinism_{FUSION_TORCH_DETERMINISM_POLICY}"
     return suffix
 
@@ -1502,7 +1529,20 @@ def _shared_fusion_hpo(
     payloads: Mapping[str, Mapping[str, Mapping[str, Mapping[str, Any]]]],
     device: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Run one paired Optuna study and select conditions from its shared pool."""
+    """Run the architecture-bound study and select both Fusion conditions.
+
+    Args:
+        config: Frozen study settings and output path.
+        payloads: Validated fold inputs by provider family and component.
+        device: Resolved device metadata for study trajectories.
+
+    Returns:
+        The two selected condition records and their shared study marker.
+
+    Raises:
+        ArtifactError: If prerequisites, persisted study inputs, or candidates are invalid.
+    """
+    # 1. Bind the study to its tower initialization and RF teacher settings.
     from Tuning.selection_registry import load_selection_registry
 
     registry = load_selection_registry(
@@ -1520,6 +1560,12 @@ def _shared_fusion_hpo(
     )
     root = _study_root(config, "fusion", None)
     study = _open_study(config, family="fusion", condition=None)
+    training_inputs = fusion_hpo_training_inputs(registry["selections"])
+    persisted_inputs = study.user_attrs.get("fusion_training_inputs")
+    if persisted_inputs is None:
+        study.set_user_attr("fusion_training_inputs", training_inputs)
+    elif persisted_inputs != training_inputs:
+        raise ArtifactError("Fusion HPO prerequisites changed. Choose a fresh output root.")
     budget = int(config.hpo_trial_budgets["fusion"])
     _validate_existing_broad_study(study, budget)
     _restore_sampler_state(
@@ -1768,6 +1814,8 @@ def _shared_fusion_hpo(
         }
     fusion_hpo_protocol = {
         "shared_study": True,
+        "fusion_architecture": FUSION_ARCHITECTURE,
+        "training_inputs": training_inputs,
         "joint_broad_objective": "mean(condition_score)",
         "tower_a_gather_impl": FUSION_TOWER_A_GATHER_IMPL,
         "torch_determinism_policy": FUSION_TORCH_DETERMINISM_POLICY,
@@ -1817,6 +1865,10 @@ def run_canonical_hpo(
         payloads = _validate_fusion_provider_payloads(config, provider=provider)
         return _shared_fusion_hpo(config=config, payloads=payloads, device=device)
     payloads = validate_provider_payloads(config, family=family, provider=provider)
+    if family == "surge_logistic":
+        from Tuning.surge_logistic import run_hpo
+
+        return run_hpo(config, payloads["broad"])
     return _run_condition(
         config=config, family=family, condition=None, payloads=payloads,
         device=device, runner=repository_family_runner,

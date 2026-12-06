@@ -6,6 +6,7 @@ HPO_FAMILIES = (
     "tower_b",
     "tower_c",
     "random_forest",
+    "surge_logistic",
     "minakawa_ggae_gravity",
     "minakawa_mlp_paper",
     "minakawa_mlp_rich",
@@ -18,11 +19,14 @@ PROVIDER_FAMILIES = (*HPO_FAMILIES, GM_LARGE_FAMILY, DETERMINISTIC_BASELINE_FAMI
 
 COMPARISON_FAMILIES = (
     "random_forest",
+    "surge_logistic",
     "minakawa_ggae_gravity",
     "minakawa_mlp_paper",
     "minakawa_mlp_rich",
     GM_LARGE_FAMILY,
 )
+
+SURGE_C_VALUES = (0.01, 0.1, 1.0, 10.0, 100.0)
 
 # Source names match SourceAvailability.source_name.  Keep this table explicit:
 # a safe component must not inherit requirements from an unrelated family.
@@ -70,6 +74,7 @@ FAMILY_REQUIRED_SOURCES: dict[str, tuple[str, ...]] = {
     ),
 }
 
+FAMILY_REQUIRED_SOURCES["surge_logistic"] = FAMILY_REQUIRED_SOURCES["random_forest"]
 FAMILY_REQUIRED_SOURCES["fusion"] = tuple(
     dict.fromkeys(
         FAMILY_REQUIRED_SOURCES["tower_a"]

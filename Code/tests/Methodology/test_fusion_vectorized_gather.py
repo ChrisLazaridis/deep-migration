@@ -119,11 +119,19 @@ def test_vectorized_tower_a_gather_matches_scalar_row_mapping(
     source_indices: tuple[int, ...],
     destination_indices: tuple[int, ...],
 ) -> None:
+    """Verify Tower A pair rows match the scalar gather for each snapshot layout.
+
+    Args:
+        _name: Descriptive name for the parameterized row layout.
+        snapshot_ids: Snapshot index per batch row, [batch_size].
+        source_indices: Source node index per batch row, [batch_size].
+        destination_indices: Destination node index per batch row, [batch_size].
+    """
     model = _live_model().eval()
     batch = _rows(snapshot_ids, source_indices, destination_indices)
 
     with torch.no_grad():
-        raw_a, _, _ = model._tower_representations(batch)
+        raw_a = model._tower_representations(batch)["tower_a"]  # [batch_size, tower_a_pair_width]
         expected_src, expected_dst = _legacy_tower_a_pairs(model, batch)
 
     width = int(expected_src.shape[1])

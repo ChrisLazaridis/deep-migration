@@ -130,7 +130,10 @@ def _load_component_state(model: Any, name: str, state: Mapping[str, Any]) -> No
 def extract_fusion_initial_student_state(model: Any) -> dict[str, Any]:
     """Serialize only shared initial Fusion components; towers live in bundle."""
     state: dict[str, Any] = {}
-    for name in ("gate", "head", "auxiliary_head"):
+    names = ["head", "auxiliary_head"]
+    if hasattr(model, "gate"):
+        names.insert(0, "gate")
+    for name in names:
         module = getattr(model, name, None)
         if module is None:
             raise ArtifactError(f"Fusion model lacks required component {name}.")
@@ -144,13 +147,24 @@ def extract_fusion_initial_student_state(model: Any) -> dict[str, Any]:
 def strict_load_fusion_initial_student_state(
     model: Any, state: Mapping[str, Any],
 ) -> None:
+    """Strictly load the initial student components present in a model.
+
+    Args:
+        model: Full or structurally ablated Fusion model.
+        state: Flattened initial-student module state.
+
+    Raises:
+        ArtifactError: If components, keys or tensor layouts differ.
+    """
     if not isinstance(state, Mapping) or not state:
         raise ArtifactError("Fusion initialization state is missing.")
-    expected_prefixes = {"gate", "head", "auxiliary_head"}
+    expected_prefixes = {"head", "auxiliary_head"}
+    if hasattr(model, "gate"):
+        expected_prefixes.add("gate")
     actual_prefixes = {str(key).split(".", 1)[0] for key in state}
     if actual_prefixes != expected_prefixes:
         raise ArtifactError(
-            "Fusion initialization must contain exactly gate/head/auxiliary state."
+            "Fusion initialization components differ from the active model."
         )
     for name in sorted(expected_prefixes):
         prefix = f"{name}."
@@ -178,7 +192,22 @@ def extract_final_fusion_state(
     initial_student_state_hash: str,
     shared_config_hash: str,
 ) -> dict[str, Any]:
-    """Export the exact live A/B/C/Fusion condition state."""
+    """Export the exact active Tower and Fusion condition state.
+
+    Args:
+        model: Fitted full or structurally ablated Fusion model.
+        condition: ``rolling`` or ``rf_distill`` training condition.
+        seed: Final model seed.
+        tower_bundle: Seed-local source bundle for active towers.
+        initial_student_state_hash: Hash of this model's own initial head state.
+        shared_config_hash: Identity of the selected Fusion configuration.
+
+    Returns:
+        CPU checkpoint mapping containing only active model components.
+
+    Raises:
+        ArtifactError: If model, bundle, or condition identities differ.
+    """
     if condition not in {"rolling", "rf_distill"}:
         raise ArtifactError("Unknown final Fusion condition.")
     if int(tower_bundle.get("seed", -1)) != int(seed):
@@ -196,7 +225,7 @@ def extract_final_fusion_state(
         "shared_config_hash": str(shared_config_hash),
         "state": {
             name: _component_state(model, name)
-            for name in FINAL_FUSION_STATE_COMPONENTS
+            for name in model.fusion_state_components
         },
     }
     return cpu_state_dict(payload)
@@ -210,7 +239,25 @@ def validate_final_fusion_checkpoint(
     tower_bundle_hash: str | None = None,
     initial_student_state_hash: str | None = None,
     shared_config_hash: str | None = None,
+    expected_components: tuple[str, ...] = FINAL_FUSION_STATE_COMPONENTS,
 ) -> dict[str, Any]:
+    """Validate checkpoint metadata and its active component inventory.
+
+    Args:
+        checkpoint: Serialized Fusion checkpoint mapping.
+        condition: Optional expected training condition.
+        seed: Optional expected model seed.
+        tower_bundle_hash: Optional expected Tower bundle identity.
+        initial_student_state_hash: Optional initial decoder state identity.
+        shared_config_hash: Optional selected Fusion configuration identity.
+        expected_components: Ordered active component names. Defaults to full model.
+
+    Returns:
+        Validated checkpoint mapping.
+
+    Raises:
+        ArtifactError: If fields, component inventory, or identities differ.
+    """
     value = dict(checkpoint)
     if set(value) != FINAL_FUSION_CHECKPOINT_FIELDS:
         raise ArtifactError(
@@ -222,9 +269,9 @@ def validate_final_fusion_checkpoint(
     ):
         raise ArtifactError("Fusion checkpoint schema/model interface mismatch.")
     state = value.get("state")
-    if not isinstance(state, Mapping) or set(state) != set(FINAL_FUSION_STATE_COMPONENTS):
+    if not isinstance(state, Mapping) or set(state) != set(expected_components):
         raise ArtifactError("Fusion checkpoint component inventory mismatch.")
-    if any(not isinstance(state[name], Mapping) or not state[name] for name in FINAL_FUSION_STATE_COMPONENTS):
+    if any(not isinstance(state[name], Mapping) or not state[name] for name in expected_components):
         raise ArtifactError("Fusion checkpoint has missing/empty component state.")
     expected = {
         "condition": condition, "seed": seed,
@@ -270,10 +317,11 @@ def strict_load_final_fusion_state(
             initialization.get("initial_student_state_hash", "")
         ),
         shared_config_hash=str(shared_config_hash),
+        expected_components=tuple(model.fusion_state_components),
     )
     if getattr(model, "explicit_tower_bundle_hash", None) != tower_bundle.get("bundle_hash"):
         raise ArtifactError("Fresh Fusion model was not built from matching TowerStateBundle.")
-    for name in ("tower_a", "tower_b", "tower_c"):
+    for name in model.active_towers:
         if not _states_identical(
             _module_state(getattr(model, name)),
             cpu_state_dict(tower_bundle["states"][name]),
@@ -287,12 +335,12 @@ def strict_load_final_fusion_state(
         cpu_state_dict(tower_bundle["states"]["tower_a"]),
     ):
         raise ArtifactError("Tower A differs before condition-state reconstruction.")
-    for name in FINAL_FUSION_STATE_COMPONENTS:
+    for name in model.fusion_state_components:
         _preflight_component_state(
             getattr(model, name), value["state"][name],
             label=f"Fusion checkpoint {name} state",
         )
-    for name in FINAL_FUSION_STATE_COMPONENTS:
+    for name in model.fusion_state_components:
         try:
             _load_component_state(model, name, value["state"][name])
         except Exception as exc:

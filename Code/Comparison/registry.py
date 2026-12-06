@@ -12,6 +12,7 @@ from .contracts import (
     COMPARISON_STAGE_REGISTRY_SCHEMA,
     FINAL_SEEDS,
     KNOCKOUT_CONDITIONS,
+    KNOCKOUT_TOWERS,
     PARENT_FUSION_CONDITIONS,
     comparison_identities,
     exact_roster_hash,
@@ -164,6 +165,21 @@ def knockout_entry_from_manifest(
     log_path: Path,
     layout: ComparisonRunLayout,
 ) -> dict[str, Any]:
+    """Build a registry entry for a structurally ablated Fusion fit.
+
+    Args:
+        manifest: Completed knockout manifest with active Tower and lineage data.
+        checkpoint_path: Absolute path to the completed model checkpoint.
+        manifest_path: Absolute path to its completion manifest.
+        log_path: Absolute path to its training history.
+        layout: Comparison layout that owns all three artifacts.
+
+    Returns:
+        Registry-safe artifact and structural contract fields.
+
+    Raises:
+        ArtifactError: If the manifest or condition identity is incomplete.
+    """
     payload = dict(manifest)
     required = {
         "family",
@@ -177,6 +193,8 @@ def knockout_entry_from_manifest(
         "feature_hash",
         "pairing_lineage_id",
         "ablation_pairing_lineage_id",
+        "parent_pairing_lineage_id",
+        "active_towers",
         "tower_bundle_hash",
         "initial_student_state_hash",
         "sampler_plan_hash",
@@ -225,11 +243,12 @@ def knockout_entry_from_manifest(
         "parent_condition": parent,
         "parent_model_identity": payload["parent_model_identity"],
         "representation_knockout_component": tower,
-        "representation_knockout_semantics": "zero_pre_gate_representation",
+        "representation_knockout_semantics": "tower_absent_from_model",
+        "active_towers": list(payload["active_towers"]),
+        "parent_pairing_lineage_id": payload["parent_pairing_lineage_id"],
         "pairing_lineage_id": payload["pairing_lineage_id"],
         "ablation_pairing_lineage_id": payload["ablation_pairing_lineage_id"],
         "tower_bundle_hash": payload["tower_bundle_hash"],
-        "masked_tower_state_hash": payload["masked_tower_state_hash"],
         "initial_student_state_hash": payload["initial_student_state_hash"],
         "sampler_plan_hash": payload["sampler_plan_hash"],
         "randomness_plan_hash": payload["randomness_plan_hash"],
@@ -300,6 +319,62 @@ def build_stage_registry(
     }
 
 
+def structural_knockout_lineage(parent: Mapping[str, Any], knockout: Mapping[str, Any]) -> str:
+    """Compute the existing registry lineage for a fitted structural knockout.
+
+    Args:
+        parent: Principal Fusion record with its model and pairing identities.
+        knockout: Reduced model record with its component and initialization.
+
+    Returns:
+        The canonical identifier binding the reduced fit to its parent.
+    """
+    return sha256_json({
+        "parent_pairing_lineage_id": parent["pairing_lineage_id"],
+        "parent_model_identity": parent["model_identity"],
+        "representation_knockout_component": knockout["representation_knockout_component"],
+        "ablation_pairing_lineage_id": knockout["pairing_lineage_id"],
+        "initial_student_state_hash": knockout["initial_student_state_hash"],
+    })
+
+
+def validate_structural_knockout_pair(parent: Mapping[str, Any], knockout: Mapping[str, Any]) -> None:
+    """Validate the common experimental inputs and separate fitted lineage.
+
+    Args:
+        parent: Principal Fusion registry entry.
+        knockout: Structural B or C knockout registry entry.
+
+    Raises:
+        ArtifactError: If the topology, shared inputs, or pairing identity is invalid.
+    """
+    # 1. Match the fixed study design while allowing a different student topology.
+    for field in (
+        "selected_config_hash", "final_epoch_budget", "feature_hash",
+        "tower_bundle_hash", "sampler_plan_hash", "randomness_plan_hash", "teacher_ledger_hash",
+    ):
+        if knockout.get(field) != parent.get(field) or (field != "teacher_ledger_hash" and not parent.get(field)):
+            raise ArtifactError(f"Knockout {knockout.get('model_identity')} differs from parent in {field}.")
+
+    # 2. Require the exact retained inventory and the canonical parent link.
+    component = knockout.get("representation_knockout_component")
+    expected_active = [family for family in ("tower_a", "tower_b", "tower_c") if family != component]
+    if (
+        component not in KNOCKOUT_TOWERS
+        or knockout.get("parent_model_identity") != parent.get("model_identity")
+        or knockout.get("parent_condition") != parent.get("condition")
+        or knockout.get("representation_knockout_semantics") != "tower_absent_from_model"
+        or knockout.get("active_towers") != expected_active
+        or not parent.get("pairing_lineage_id")
+        or knockout.get("parent_pairing_lineage_id") != parent["pairing_lineage_id"]
+        or not knockout.get("initial_student_state_hash")
+        or not knockout.get("pairing_lineage_id")
+    ):
+        raise ArtifactError("Knockout structural or parent pairing contract is invalid.")
+    if knockout.get("ablation_pairing_lineage_id") != structural_knockout_lineage(parent, knockout):
+        raise ArtifactError("Knockout ablation-pairing lineage is not canonical.")
+
+
 def build_final_registry(
     *,
     comparison_run_id: str,
@@ -311,6 +386,24 @@ def build_final_registry(
     parent_entries: Iterable[Mapping[str, Any]],
     knockout_entries: Iterable[Mapping[str, Any]],
 ) -> dict[str, Any]:
+    """Validate and assemble comparison, parent and structural knockout fits.
+
+    Args:
+        comparison_run_id: Frozen Plan-3 comparison run identifier.
+        run_identity_hash: Identity shared by the comparison stage.
+        knockout_run_identity_hash: Optional distinct knockout-stage identity.
+        intake_identity: Provenance identity of Plan-1, Plan-2 and Plan-3 inputs.
+        comparison_feature_manifest: Serialized feature artifact descriptor.
+        comparison_entries: Completed Plan-3 baseline model entries.
+        parent_entries: Completed principal Fusion model entries from Plan 2.
+        knockout_entries: Completed structurally ablated Fusion entries.
+
+    Returns:
+        Complete final comparison registry payload.
+
+    Raises:
+        ArtifactError: If inventories, pairing or ablation contracts disagree.
+    """
     models = [dict(value) for value in comparison_entries]
     parents = [dict(value) for value in parent_entries]
     knockouts = [dict(value) for value in knockout_entries]
@@ -340,32 +433,7 @@ def build_final_registry(
         parent = parent_by_key[
             (knockout["parent_condition"], int(knockout["seed"]))
         ]
-        for field in (
-            "selected_config_hash",
-            "final_epoch_budget",
-            "feature_hash",
-            "pairing_lineage_id",
-            "tower_bundle_hash",
-            "initial_student_state_hash",
-            "sampler_plan_hash",
-            "randomness_plan_hash",
-            "teacher_ledger_hash",
-        ):
-            if knockout.get(field) != parent.get(field):
-                raise ArtifactError(
-                    f"Knockout {knockout['model_identity']} differs from parent in {field}."
-                )
-        expected_ablation_lineage = sha256_json(
-            {
-                "parent_pairing_lineage_id": parent["pairing_lineage_id"],
-                "parent_model_identity": parent["model_identity"],
-                "representation_knockout_component": knockout[
-                    "representation_knockout_component"
-                ],
-            }
-        )
-        if knockout.get("ablation_pairing_lineage_id") != expected_ablation_lineage:
-            raise ArtifactError("Knockout ablation-pairing lineage is not canonical.")
+        validate_structural_knockout_pair(parent, knockout)
     all_entries = sorted(
         [*parents, *models, *knockouts], key=lambda row: row["model_identity"]
     )

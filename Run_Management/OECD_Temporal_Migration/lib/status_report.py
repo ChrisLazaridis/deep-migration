@@ -7,7 +7,9 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from Tuning.selection_registry import load_selection_registry, registry_path
+from Tuning.selection_registry import (
+    MANDATORY_SELECTION_KEYS, load_selection_registry, registry_path,
+)
 
 
 parser = argparse.ArgumentParser()
@@ -26,11 +28,12 @@ if registry.is_file():
             "present": len(present),
             "required": len(required),
             "complete": required <= present,
+            "mandatory_complete": set(MANDATORY_SELECTION_KEYS) <= present,
         }
     except Exception as exc:
         report["selection_registry"] = {"error": str(exc)}
 else:
-    report["selection_registry"] = {"present": 0, "complete": False}
+    report["selection_registry"] = {"present": 0, "complete": False, "mandatory_complete": False}
 
 roster = root / "ROLLING_MODEL_ROSTER.json"
 if roster.is_file():

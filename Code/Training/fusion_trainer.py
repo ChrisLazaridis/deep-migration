@@ -392,6 +392,23 @@ def build_fusion_checkpoint(
     selected_config_name: str | None,
     configuration: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
+    """Create a checkpoint manifest matching the model's active modules.
+
+    Args:
+        model: Fitted full or structurally ablated Fusion model.
+        condition: ``rolling`` or ``rf_distill``.
+        seed: Model seed.
+        target_year: Held-out prediction year, if target-local.
+        cutoff_year: Last training year, if target-local.
+        selected_config_name: Name of the selected configuration.
+        configuration: Selected parameters retained for replay.
+
+    Returns:
+        JSON-safe checkpoint metadata with CPU state tensors.
+
+    Raises:
+        ArtifactError: If the condition or model state is invalid.
+    """
     if condition not in {"rolling", "rf_distill"}:
         raise ArtifactError("Unknown Fusion checkpoint condition.")
     state = _cpu_state(model.state_dict())
@@ -406,19 +423,9 @@ def build_fusion_checkpoint(
         "cutoff_year": None if cutoff_year is None else int(cutoff_year),
         "selected_config_name": selected_config_name,
         "configuration": dict(configuration or {}),
-        "components": {
-            "tower_a": True,
-            "tower_b": True,
-            "tower_c": True,
-            "fusion_norm_a": True,
-            "fusion_norm_b": True,
-            "fusion_norm_c": True,
-            "gate": True,
-            "tower_a_projection": True,
-            "beta_logit": True,
-            "head": True,
-            "auxiliary_head": True,
-        },
+        "components": {name: True for name in model.fusion_state_components},
+        "active_towers": list(model.active_towers),
+        "representation_knockout": model.representation_knockout,
         "tensor_schema": {
             name: {
                 "shape": list(value.shape),
@@ -463,6 +470,19 @@ class FusionTrainer:
         condition: str,
         representation_knockout: str | None = None,
     ) -> torch.nn.Module:
+        """Construct the selected full or structurally ablated Fusion model.
+
+        Args:
+            config: Selected Fusion training parameters.
+            condition: ``rolling`` or ``rf_distill`` objective.
+            representation_knockout: Optional Tower B or C omitted at creation.
+
+        Returns:
+            Model on the trainer device with only active modules registered.
+
+        Raises:
+            ArtifactError: If the configuration or knockout is invalid.
+        """
         validate_fusion_parameters(config)
         if representation_knockout is not None and representation_knockout not in KNOCKOUT_TOWERS:
             raise ArtifactError("Unknown Fusion representation knockout.")
@@ -480,11 +500,24 @@ class FusionTrainer:
         seed: int,
         sample_count: int,
         total_epochs: int,
+        representation_knockout: str | None = None,
     ) -> FusionInitialization:
+        """Initialize a matching Fusion topology and shared sample plan.
+
+        Args:
+            config: Selected Fusion training parameters.
+            seed: Seed used for module initialization and row permutations.
+            sample_count: Number of active training rows.
+            total_epochs: Burn-in plus post-burn-in duration.
+            representation_knockout: Optional tower omitted from this fit.
+
+        Returns:
+            Initial model state and deterministic sample-order plan.
+        """
         with isolated_rng(
             int(seed), require_cuda_workspace=self.device.type == "cuda",
         ):
-            model = self.new_model(config, "rolling")
+            model = self.new_model(config, "rolling", representation_knockout)
             beta = float(model.beta_max) * torch.tanh(model.beta_logit.detach())
             if beta.item() != 0.0:
                 raise ArtifactError("Fresh Fusion beta must initialize exactly at zero.")
@@ -498,8 +531,9 @@ class FusionTrainer:
             metadata={
                 "seed": int(seed),
                 "tower_a_state_equal": True,
-                "tower_b_state_equal": True,
-                "tower_c_state_equal": True,
+                "tower_b_state_equal": "tower_b" in model.active_towers,
+                "tower_c_state_equal": "tower_c" in model.active_towers,
+                "active_towers": list(model.active_towers),
                 "sampler_plan_equal": True,
                 "initial_beta_exact_zero": True,
             },
@@ -521,25 +555,32 @@ class FusionTrainer:
 
     @staticmethod
     def _set_burn_in_semantics(model: torch.nn.Module, *, in_burn_in: bool) -> None:
-        # A/B/C, Fusion boundary norms, projection, and beta remain trainable
-        # during burn-in.  Decoder/gate weights may remain frozen, but their
-        # eval mode only freezes dropout/BatchNorm state, not live gradients
-        # through the B/C path.
-        decoder_modules = (
-            model.gate, model.head, model.auxiliary_head,
-        )
+        """Freeze active decoder parameters during burn-in only.
+
+        Args:
+            model: Full or structurally ablated Fusion model.
+            in_burn_in: Whether the current epoch is within burn-in.
+        """
+        # 1. Decoder BatchNorm and dropout stay fixed while active towers learn.
+        decoder_modules = [model.head, model.auxiliary_head]
+        if hasattr(model, "gate"):
+            decoder_modules.append(model.gate)
         for module in decoder_modules:
             module.train(not in_burn_in)
             for parameter in module.parameters():
                 parameter.requires_grad_(not in_burn_in)
-        for name in (
-            "tower_a", "tower_b", "tower_c", "fusion_norm_a", "fusion_norm_b",
-            "fusion_norm_c", "tower_a_projection",
-        ):
+        # 2. Only registered active towers and their boundary norms can train.
+        for name in model.active_towers:
             module = getattr(model, name)
             module.train(True)
             for parameter in module.parameters():
                 parameter.requires_grad_(True)
+            norm = getattr(model, f"fusion_norm_{name[-1]}")
+            for parameter in norm.parameters():
+                parameter.requires_grad_(True)
+        model.tower_a_projection.train(True)
+        for parameter in model.tower_a_projection.parameters():
+            parameter.requires_grad_(True)
         model.beta_logit.requires_grad_(True)
 
     def fit(
@@ -555,7 +596,28 @@ class FusionTrainer:
         initialization: FusionInitialization | None = None,
         representation_knockout: str | None = None,
     ) -> FusionFitResult:
+        """Fit one fresh Fusion trajectory with its requested active Towers.
+
+        Args:
+            config: Selected training values and epoch settings.
+            condition: ``rolling`` or ``rf_distill`` training objective.
+            train_batches: Live batch sequence or row arrays used for fitting.
+            validation_batches: Optional validation batches for checkpoint metrics.
+            seed: Random seed shared by initialization and replay order.
+            post_burn_in_epochs: Number of epochs after decoder burn-in.
+            checkpoint_epochs: Post-burn-in epochs whose states are retained.
+            initialization: Optional state and sampler plan matching this topology.
+            representation_knockout: Tower B or C omitted from this fit.
+
+        Returns:
+            Fitted checkpoints, metrics and trajectory diagnostics.
+
+        Raises:
+            ArtifactError: If the selected fit contract is incomplete or invalid.
+            CandidateInfeasible: If training produces non-finite numeric state.
+        """
         config = validate_fusion_parameters(config)
+        # 1. Resolve the row inventory and an initialization matching its topology.
         row_source = isinstance(train_batches, Mapping)
         if row_source:
             train_rows = dict(train_batches)
@@ -591,6 +653,7 @@ class FusionTrainer:
         total_epochs = burn_in + post_epochs
         initialization = initialization or self.build_paired_initialization(
             config, seed=seed, sample_count=sample_count, total_epochs=total_epochs,
+            representation_knockout=representation_knockout,
         )
         if int(initialization.metadata.get("seed", seed)) != int(seed):
             raise ArtifactError("Fusion initialization seed mismatch.")
@@ -606,6 +669,7 @@ class FusionTrainer:
         if not requested_checkpoints <= set(range(1, post_epochs + 1)):
             raise ArtifactError("Fusion checkpoint epoch is outside post-burn-in budget.")
         history: list[dict[str, Any]] = []
+        # 2. Replay the fixed batches and preserve gate entropy only when a gate exists.
         checkpoints: dict[int, dict[str, Any]] = {}
         checkpoint_metrics: dict[int, dict[str, float]] = {}
         beta_gradient_seen = False
@@ -693,18 +757,23 @@ class FusionTrainer:
                         kd_lambda=float(config["kd_coefficient"]),
                     )
                     tasks = append_available_kd_task(tasks, kd_loss)
-                entropy = model.get_attention_entropy(weights)
-                if not _all_finite([*tasks, entropy]):
-                    raise CandidateInfeasible("Fusion training loss is non-finite.")
-                (-float(config["entropy_coefficient"]) * entropy).backward(retain_graph=True)
-                entropy_gradients = {
-                    name: None if parameter.grad is None else parameter.grad.detach().clone()
-                    for name, parameter in model.named_parameters()
-                }
+                if hasattr(model, "gate"):
+                    entropy = model.get_attention_entropy(weights)
+                    if not _all_finite([*tasks, entropy]):
+                        raise CandidateInfeasible("Fusion training loss is non-finite.")
+                    (-float(config["entropy_coefficient"]) * entropy).backward(retain_graph=True)
+                    entropy_gradients = {
+                        name: None if parameter.grad is None else parameter.grad.detach().clone()
+                        for name, parameter in model.named_parameters()
+                    }
+                else:
+                    if not _all_finite(tasks):
+                        raise CandidateInfeasible("Fusion training loss is non-finite.")
+                    entropy_gradients = {}
                 optimizer.zero_grad(set_to_none=False)
                 _apply_cagrad(model, tasks, alpha=float(config["cagrad_alpha"]))
                 for name, parameter in model.named_parameters():
-                    gradient = entropy_gradients[name]
+                    gradient = entropy_gradients.get(name)
                     if gradient is not None and parameter.requires_grad:
                         if parameter.grad is None:
                             parameter.grad = gradient

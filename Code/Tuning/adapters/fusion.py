@@ -41,14 +41,31 @@ def enable_post_burn_in_optimizer_groups(
     optimizer: torch.optim.Optimizer,
     *, tower_a_lr: float, tower_b_lr: float, tower_c_lr: float, fusion_lr: float,
 ) -> None:
-    """Set post-burn-in LRs once; StepLR owns every later adjustment."""
+    """Set post-burn-in LRs for the optimizer's active Tower groups.
+
+    Args:
+        optimizer: Optimizer built for a full or structurally ablated Fusion.
+        tower_a_lr: Learning rate for retained Tower A.
+        tower_b_lr: Learning rate for Tower B when active.
+        tower_c_lr: Learning rate for Tower C when active.
+        fusion_lr: Learning rate for shared Fusion parameters.
+
+    Raises:
+        ArtifactError: If optimizer groups do not match an allowed active set.
+    """
     groups = {str(group.get("name", "")): group for group in optimizer.param_groups}
-    if set(groups) != {"tower_a", "tower_b", "tower_c", "fusion"}:
+    if not {"tower_a", "fusion"} <= set(groups) or not set(groups) <= {
+        "tower_a", "tower_b", "tower_c", "fusion",
+    }:
         raise ArtifactError("Fusion optimizer groups are malformed.")
-    groups["tower_a"]["lr"] = float(tower_a_lr)
-    groups["tower_b"]["lr"] = float(tower_b_lr)
-    groups["tower_c"]["lr"] = float(tower_c_lr)
-    groups["fusion"]["lr"] = float(fusion_lr)
+    learning_rates = {
+        "tower_a": tower_a_lr,
+        "tower_b": tower_b_lr,
+        "tower_c": tower_c_lr,
+        "fusion": fusion_lr,
+    }
+    for name, group in groups.items():
+        group["lr"] = float(learning_rates[name])
 
 
 def append_available_kd_task(
@@ -260,20 +277,37 @@ class FusionAdapter(ConcreteAdapter):
         *,
         validation: bool,
     ) -> dict[str, np.ndarray]:
-        b_sequence = model.tower_sequence_lengths["tower_b"]
-        c_sequence = model.tower_sequence_lengths["tower_c"]
+        """Prepare rows using only active Tower inputs.
+
+        Args:
+            fold: Target-free training and prediction scope.
+            model: Fusion model defining the active Tower set.
+            validation: Whether rows come from the held-out fold.
+
+        Returns:
+            Numpy row arrays containing active Tower inputs and shared targets.
+
+        Raises:
+            ArtifactError: If no rows have complete active Tower history.
+        """
+        # 1. Select the longest history needed by active experts and the reference.
+        b_sequence = model.tower_sequence_lengths.get("tower_b", 0)
+        c_sequence = model.tower_sequence_lengths.get("tower_c", 0)
         minimum_history = max(5, b_sequence, c_sequence)
         train_count = len(fold.training.years)
         tower_a = self._tower_a_cache(model)
-        blocks: dict[str, list[np.ndarray]] = {
-            key: [] for key in (
-                "z_a_src", "z_a_dst", "be_src", "bc_src", "bs_src",
-                "be_dst", "bc_dst", "bs_dst", "c_stat", "c_dyn",
-                "prob_feats", "reference", "previous_log", "true_log",
-                "target_year", "source_idx", "destination_idx",
-                "tower_a_snapshot_index",
-            )
-        }
+        block_names = [
+            "z_a_src", "z_a_dst", "prob_feats", "reference", "previous_log",
+            "true_log", "target_year", "source_idx", "destination_idx",
+            "tower_a_snapshot_index",
+        ]
+        if "tower_b" in model.active_towers:
+            block_names.extend((
+                "be_src", "bc_src", "bs_src", "be_dst", "bc_dst", "bs_dst",
+            ))
+        if "tower_c" in model.active_towers:
+            block_names.extend(("c_stat", "c_dyn"))
+        blocks: dict[str, list[np.ndarray]] = {key: [] for key in block_names}
         target_indices = (train_count,) if validation else range(minimum_history, train_count)
         for target_index in target_indices:
             if validation:
@@ -308,22 +342,24 @@ class FusionAdapter(ConcreteAdapter):
             z = tower_a[snapshot_index].numpy()
             blocks["z_a_src"].append(z[rows])
             blocks["z_a_dst"].append(z[cols])
-            for short, feature_key in (
-                ("be", "x_econ"), ("bc", "x_conf"), ("bs", "x_soc")
-            ):
-                values = np.asarray(self.features.tower_b[feature_key])
-                blocks[f"{short}_src"].append(
-                    values[rows, target_index - b_sequence:target_index]
+            if "tower_b" in model.active_towers:
+                for short, feature_key in (
+                    ("be", "x_econ"), ("bc", "x_conf"), ("bs", "x_soc")
+                ):
+                    values = np.asarray(self.features.tower_b[feature_key])
+                    blocks[f"{short}_src"].append(
+                        values[rows, target_index - b_sequence:target_index]
+                    )
+                    blocks[f"{short}_dst"].append(
+                        values[cols, target_index - b_sequence:target_index]
+                    )
+            if "tower_c" in model.active_towers:
+                blocks["c_stat"].append(np.asarray(self.features.tower_c_static)[rows, cols])
+                blocks["c_dyn"].append(
+                    np.asarray(self.features.tower_c_dynamic)[
+                        rows, cols, target_index - c_sequence:target_index
+                    ]
                 )
-                blocks[f"{short}_dst"].append(
-                    values[cols, target_index - b_sequence:target_index]
-                )
-            blocks["c_stat"].append(np.asarray(self.features.tower_c_static)[rows, cols])
-            blocks["c_dyn"].append(
-                np.asarray(self.features.tower_c_dynamic)[
-                    rows, cols, target_index - c_sequence:target_index
-                ]
-            )
             blocks["prob_feats"].append(
                 np.stack(
                     [reference, np.zeros_like(reference), reference, reference],
@@ -379,11 +415,26 @@ class FusionAdapter(ConcreteAdapter):
         self,
         data: Mapping[str, np.ndarray],
         selected: np.ndarray,
+        *,
+        active_towers: Sequence[str] = ("tower_a", "tower_b", "tower_c"),
     ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
-        feature_keys = (
-            "z_a_src", "z_a_dst", "be_src", "bc_src", "bs_src",
-            "be_dst", "bc_dst", "bs_dst", "c_stat", "c_dyn", "prob_feats",
-        )
+        """Convert selected rows into tensors for exactly the active towers.
+
+        Args:
+            data: Materialized active Tower and target arrays.
+            selected: Row indexes to include in this batch, [batch_size].
+            active_towers: Ordered A/B/C tower names present in the model.
+
+        Returns:
+            Feature and target tensor mappings on the adapter device.
+        """
+        feature_keys = ["z_a_src", "z_a_dst", "prob_feats"]
+        if "tower_b" in active_towers:
+            feature_keys.extend((
+                "be_src", "bc_src", "bs_src", "be_dst", "bc_dst", "bs_dst",
+            ))
+        if "tower_c" in active_towers:
+            feature_keys.extend(("c_stat", "c_dyn"))
         features = {
             key: torch.as_tensor(
                 np.asarray(data[key])[selected], dtype=torch.float32, device=self.torch_device

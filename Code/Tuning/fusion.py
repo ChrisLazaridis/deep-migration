@@ -124,25 +124,43 @@ def optimizer_fixture_parameters(parameters: Mapping[str, Any]) -> dict[str, Any
 def fusion_parameter_groups(
     model: torch.nn.Module, parameters: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
-    """Build exactly four disjoint, exhaustive optimizer groups."""
+    """Build exhaustive optimizer groups for the towers present in a fit.
+
+    Args:
+        model: Full or structurally ablated Fusion model.
+        parameters: Validated per-tower and Fusion learning rates.
+
+    Returns:
+        Disjoint parameter groups covering every trainable model parameter.
+
+    Raises:
+        ArtifactError: If a group is empty, duplicated, or incomplete.
+    """
+    # 1. Keep disabled tower modules and their optimizer slots out of the fit.
     config = optimizer_fixture_parameters(parameters)
-    fusion_modules = (
-        model.gate, model.head, model.auxiliary_head,
-        model.fusion_norm_a, model.fusion_norm_b, model.fusion_norm_c,
-        model.tower_a_projection,
+    groups = []
+    for family in model.active_towers:
+        groups.append({
+            "name": family,
+            "params": list(getattr(model, family).parameters()),
+            "lr": float(config[f"{family}_lr"]),
+        })
+    fusion_modules = [model.head, model.auxiliary_head, model.fusion_norm_a, model.tower_a_projection]
+    if hasattr(model, "gate"):
+        fusion_modules.append(model.gate)
+    fusion_modules.extend(
+        getattr(model, f"fusion_norm_{family[-1]}")
+        for family in model.active_towers if family != "tower_a"
     )
-    groups = [
-        {"name": "tower_a", "params": list(model.tower_a.parameters()), "lr": float(config["tower_a_lr"])},
-        {"name": "tower_b", "params": list(model.tower_b.parameters()), "lr": float(config["tower_b_lr"])},
-        {"name": "tower_c", "params": list(model.tower_c.parameters()), "lr": float(config["tower_c_lr"])},
-        {
-            "name": "fusion",
-            "params": [model.beta_logit, *(
-                parameter for module in fusion_modules for parameter in module.parameters()
-            )],
-            "lr": float(config["fusion_lr"]),
-        },
-    ]
+    groups.append({
+        "name": "fusion",
+        "params": [model.beta_logit, *(
+            parameter for module in fusion_modules for parameter in module.parameters()
+        )],
+        "lr": float(config["fusion_lr"]),
+    })
+
+    # 2. Verify each model parameter has one optimizer owner.
     seen: set[int] = set()
     owned: set[int] = set()
     for group in groups:

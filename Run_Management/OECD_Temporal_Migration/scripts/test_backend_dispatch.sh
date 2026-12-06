@@ -4,7 +4,7 @@ set -Eeuo pipefail
 
 SCRIPT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd -- "$SCRIPT_ROOT/../../.." && pwd)"
-TEST_BASE="${TMPDIR:-$PROJECT_ROOT/.runtime/oecd_temporal_migration}"
+TEST_BASE="$PROJECT_ROOT/.runtime/oecd_temporal_migration/tests"
 mkdir -p "$TEST_BASE"
 TEST_ROOT="$(mktemp -d "$TEST_BASE/backend_dispatch.XXXXXX")"
 trap 'rm -rf -- "$TEST_ROOT"' EXIT
@@ -17,6 +17,7 @@ chmod +x "$FAKE_SINGULARITY"
 
 export PROJECT_ROOT
 export TMP_ROOT="$TEST_ROOT/runtime"
+export DGX_ENV_FILE="$TEST_ROOT/no-dgx-policy"
 export EXECUTION_BACKEND=singularity
 export IMAGE="$TEST_ROOT/torch.sif"
 export CONTAINER_PYTHON=/container/python

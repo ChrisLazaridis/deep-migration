@@ -36,6 +36,7 @@ KNOCKOUT_CONDITIONS = tuple(
     for tower in KNOCKOUT_TOWERS
 )
 SURGE_THRESHOLD = 0.35
+SURGE_PROBABILITY_THRESHOLD = 0.5
 METRIC_DEFINITION_VERSION = "scientific_evaluation_metrics_v2"
 
 
@@ -50,6 +51,7 @@ class ModelIdentity:
 
     @property
     def key(self) -> str:
+        """Return the stable identity key used by the frozen comparison registry."""
         seed_value = (
             "seed_invariant"
             if self.family == "gm_large"
@@ -62,6 +64,7 @@ class ModelIdentity:
 
     @property
     def slug(self) -> str:
+        """Return the stable artifact slug used by the frozen comparison registry."""
         seed_value = (
             "seed_invariant"
             if self.family == "gm_large"
@@ -83,6 +86,11 @@ class ModelIdentity:
 
 
 def comparison_identities() -> tuple[ModelIdentity, ...]:
+    """Return the frozen Plan-3 comparison roster.
+
+    Returns:
+        Twenty seeded comparison fits and one seed-invariant GM-Large fit.
+    """
     values: list[ModelIdentity] = []
     for family in STOCHASTIC_COMPARISON_FAMILIES:
         values.extend(

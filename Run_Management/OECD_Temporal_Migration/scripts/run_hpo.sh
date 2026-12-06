@@ -8,6 +8,19 @@ source "$SCRIPT_ROOT/../lib/jobs.sh"
 ensure_driver_group "$@"
 
 action="${1:-}"
+shift || true
+with_neural_hpo=0
+while (($#)); do
+    case "$1" in
+        --with-neural-hpo)
+            [[ "$with_neural_hpo" == "0" ]] || die "--with-neural-hpo may only be specified once."
+            [[ "$action" != "validate" ]] || die "--with-neural-hpo applies to run or resume."
+            with_neural_hpo=1
+            ;;
+        *) die "unknown HPO option: $1" ;;
+    esac
+    shift
+done
 case "$action" in
     validate)
         exec "$SCRIPT_ROOT/validate.sh" hpo
@@ -15,7 +28,7 @@ case "$action" in
     run|resume)
         ;;
     *)
-        echo "usage: $0 {validate|run|resume}" >&2
+        echo "usage: $0 {validate|run|resume} [--with-neural-hpo]" >&2
         exit 2
         ;;
 esac
@@ -78,8 +91,8 @@ run_fusion() {
         -m Tuning.run_fusion_hpo run --config "$cfg"
 }
 
-log_msg hpo driver INFO "starting canonical HPO action=$action config=$CONFIG output_root=$OUTPUT_ROOT physical_gpu=$PHYSICAL_GPU logical_gpu=cuda:0 host=$(hostname)"
-log_msg hpo driver INFO "H1 random_forest CPU first; H2 tower_a/tower_b/tower_c concurrent; H3 Minakawa 2+1; H4 paired Fusion"
+log_msg hpo driver INFO "starting canonical HPO action=$action config=$CONFIG output_root=$OUTPUT_ROOT physical_gpu=$PHYSICAL_GPU logical_gpu=cuda:0 neural_hpo=$with_neural_hpo host=$(hostname)"
+log_msg hpo driver INFO "H1 Random Forest and surge classifier on CPU; H2 optional tower searches; H3 Minakawa 2+1; H4 optional paired Fusion"
 
 "$SCRIPT_ROOT/validate.sh" hpo
 
@@ -91,18 +104,24 @@ if ! wait_group hpo random_forest; then
     die "H1 random_forest failed; later HPO stages are not launched"
 fi
 check_selection random_forest
-
-# H2: all three neural towers share the inherited configured GPU mask and
-# receive isolated temporary directories and process groups.
-run_one tower_a tower_a cuda:0
-run_one tower_b tower_b cuda:0
-run_one tower_c tower_c cuda:0
-if ! wait_group hpo tower_a tower_b tower_c; then
-    die "H2 tower HPO failed; Fusion is not launched"
+run_one surge_logistic surge_logistic cpu
+if ! wait_group hpo surge_logistic; then
+    die "H1 surge_logistic HPO failed; later HPO stages are not launched"
 fi
-check_selection tower_a
-check_selection tower_b
-check_selection tower_c
+check_selection surge_logistic
+
+if [[ "$with_neural_hpo" == "1" ]]; then
+    # Each tower HPO remains separate so Fusion can reuse the selected checkpoints.
+    run_one tower_a tower_a cuda:0
+    run_one tower_b tower_b cuda:0
+    run_one tower_c tower_c cuda:0
+    if ! wait_group hpo tower_a tower_b tower_c; then
+        die "H2 tower HPO failed; Fusion is not launched"
+    fi
+    check_selection tower_a
+    check_selection tower_b
+    check_selection tower_c
+fi
 
 # H3: deterministic 2+1 GPU order chosen to match the requested default.
 run_one minakawa_ggae_gravity minakawa_ggae_gravity cuda:0
@@ -118,21 +137,26 @@ check_selection minakawa_ggae_gravity
 check_selection minakawa_mlp_paper
 check_selection minakawa_mlp_rich
 
-# H4: current paired Fusion CLI; both conditions are produced by one study.
-run_fusion
-if ! wait_group hpo fusion; then
-    die "H4 paired Fusion HPO failed"
+if [[ "$with_neural_hpo" == "1" ]]; then
+    # The paired study still selects rolling and RF distillation independently.
+    run_fusion
+    if ! wait_group hpo fusion; then
+        die "H4 paired Fusion HPO failed"
+    fi
+    check_selection fusion:rolling
+    check_selection fusion:rf_distill
 fi
-check_selection fusion:rolling
-check_selection fusion:rf_distill
 
-# H5: complete registry is the only completion criterion.  Python owns
-# Optuna/study resume validity; shell never edits study state.
+# Python owns selection compatibility and Optuna resume validity.
+selection_scope=--mandatory
+if [[ "$with_neural_hpo" == "1" ]]; then
+    selection_scope=--complete
+fi
 run_managed_stream hpo selection_registry_audit cpu \
     "$OPS_ROOT/lib/check_selection.py" \
-    --output-root "$OUTPUT_ROOT" --complete \
+    --output-root "$OUTPUT_ROOT" "$selection_scope" \
     --expected-run-id oecd_temporal_migration
 
 driver_status=0
-log_msg hpo driver INFO "canonical HPO complete; selection registry is complete"
+log_msg hpo driver INFO "canonical HPO complete; mandatory comparison selections are complete (neural_hpo=$with_neural_hpo)"
 exit 0

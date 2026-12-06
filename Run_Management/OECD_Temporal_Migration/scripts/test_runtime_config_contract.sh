@@ -4,7 +4,7 @@ set -Eeuo pipefail
 
 SCRIPT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd -- "$SCRIPT_ROOT/../../.." && pwd)"
-TEST_BASE="${TMP_ROOT:-${OECD_MIGRATION_TMP_ROOT:-${TMPDIR:-$PROJECT_ROOT/.runtime/oecd_temporal_migration}}}"
+TEST_BASE="$PROJECT_ROOT/.runtime/oecd_temporal_migration/tests"
 mkdir -p "$TEST_BASE"
 TEST_ROOT="$(mktemp -d "$TEST_BASE/runtime_config_contract.XXXXXX")"
 trap 'rm -rf -- "$TEST_ROOT"' EXIT
@@ -12,15 +12,32 @@ trap 'rm -rf -- "$TEST_ROOT"' EXIT
 (
     unset EXECUTION_BACKEND PYTHON_BIN PHYSICAL_GPU LOGICAL_DEVICE
     unset TMP_ROOT OECD_MIGRATION_TMP_ROOT TMPDIR LOG_ROOT PID_ROOT STATE_ROOT JOB_ROOT
+    unset CONFIG DATA_ROOT OUTPUT_ROOT DGX_ENV_FILE
+    export PROJECT_ROOT TMPDIR="$TEST_ROOT/system" DGX_ENV_FILE="$TEST_ROOT/no-dgx-policy"
+    source "$SCRIPT_ROOT/../lib/common.sh"
+    [[ "$TMP_ROOT" == "$PROJECT_ROOT/.runtime/oecd_temporal_migration/gated" ]] || \
+        die "system TMPDIR changed the repo-local runtime root"
+    [[ "$TMPDIR" == "$TMP_ROOT/session" ]] || die "session TMPDIR escaped TMP_ROOT"
+    [[ "$OUTPUT_ROOT" == "$PROJECT_ROOT/Results/oecd_temporal_migration/gated" ]] || \
+        die "default gated output root is incorrect"
+)
+
+(
+    unset EXECUTION_BACKEND PYTHON_BIN PHYSICAL_GPU LOGICAL_DEVICE
+    unset TMP_ROOT OECD_MIGRATION_TMP_ROOT TMPDIR LOG_ROOT PID_ROOT STATE_ROOT JOB_ROOT
+    unset DGX_ENV_FILE
     unset CONFIG DATA_ROOT OUTPUT_ROOT
     export PROJECT_ROOT
     export TMP_ROOT="$TEST_ROOT/defaults"
     export OECD_MIGRATION_TMP_ROOT="$TEST_ROOT/legacy"
     export TMPDIR="$TEST_ROOT/system"
+    export DGX_ENV_FILE="$TEST_ROOT/no-dgx-policy"
     source "$SCRIPT_ROOT/../lib/common.sh"
     [[ "$EXECUTION_BACKEND" == local ]] || die "local backend is not the default"
     [[ "$PYTHON_BIN" == python ]] || die "python is not the default local executable"
     [[ "$PHYSICAL_GPU" == 0 ]] || die "physical GPU 0 is not the default"
+    [[ "$OUTPUT_ROOT" == "$PROJECT_ROOT/Results/oecd_temporal_migration/gated" ]] || \
+        die "gated output root is not isolated from published results"
     [[ "$LOG_ROOT" == "$TMP_ROOT/logs" ]] || die "log root escaped TMP_ROOT"
     [[ "$PID_ROOT" == "$TMP_ROOT/pids" ]] || die "PID root escaped TMP_ROOT"
     [[ "$STATE_ROOT" == "$TMP_ROOT/state" ]] || die "state root escaped TMP_ROOT"
@@ -29,6 +46,14 @@ trap 'rm -rf -- "$TEST_ROOT"' EXIT
 
 export PROJECT_ROOT
 export TMP_ROOT="$TEST_ROOT/runtime"
+export DGX_ENV_FILE="$TEST_ROOT/no-dgx-policy"
+if command -v python3 >/dev/null 2>&1; then
+    export PYTHON_BIN=python3
+elif [[ -x "$PROJECT_ROOT/.venv/bin/python" ]]; then
+    export PYTHON_BIN="$PROJECT_ROOT/.venv/bin/python"
+else
+    die "Python is required for the runtime-config contract test"
+fi
 export CONFIG="$TMP_ROOT/config.json"
 export DATA_ROOT="$TMP_ROOT/data"
 export OUTPUT_ROOT="$TMP_ROOT/output"

@@ -128,7 +128,23 @@ def validate_canonical_preflight(
     provider: Any | None = None,
     requested_device: str = "cpu",
 ) -> dict[str, Any]:
-    """Complete structural preflight before any canonical fit is allowed."""
+    """Validate the rolling configuration, data, selections, and planned units.
+
+    Args:
+        config: Rolling experiment settings and effective selections.
+        data_root: Directory containing structural graph data.
+        output_root: Directory in which the rolling experiment will write results.
+        units: Model-year units to verify before fit.
+        provider: Optional cutoff provider for validating availability and payloads.
+        requested_device: Device passed to the runtime device validator.
+
+    Returns:
+        A report describing the validated runtime contract.
+
+    Raises:
+        ArtifactError: If any required data, schedule, or selection is invalid.
+    """
+    # 1. Validate input structure and provider cutoffs without opening truth.
     raw = dict(config)
     if "target_years" not in raw and "outer_evaluation_years" in raw:
         raw["target_years"] = list(raw["outer_evaluation_years"])
@@ -208,6 +224,7 @@ def validate_canonical_preflight(
                     ),
                 }
 
+    # 2. Check the effective selections that will be passed to model fits.
     selections = raw.get("selected_configurations")
     if not isinstance(selections, Mapping):
         raise ArtifactError("Canonical preflight lacks selected configuration registry.")
@@ -216,6 +233,8 @@ def validate_canonical_preflight(
         "minakawa_ggae_gravity", "minakawa_mlp_paper", "minakawa_mlp_rich",
         "fusion:rolling", "fusion:rf_distill",
     }
+    if "surge_logistic" in enabled:
+        required_selection_keys.add("surge_logistic")
     missing_selections = sorted(required_selection_keys - set(selections))
     if missing_selections:
         raise ArtifactError(f"Canonical preflight selection registry is incomplete: {missing_selections}")
@@ -227,16 +246,15 @@ def validate_canonical_preflight(
             raise ArtifactError(f"Selected configuration {key} is incomplete.")
         if not isinstance(record.get("selected_parameters", record.get("parameters")), Mapping):
             raise ArtifactError(f"Selected configuration {key} lacks parameters.")
-        # RF is a non-neural fixed estimator and its canonical registry entry
-        # must carry a null epoch budget.  Every neural/fusion entry needs the
-        # persisted terminal budget used by the fixed-budget outer path.
+        # Epoch budgets belong only to models with epoch-based fitting.
         budget = record.get("final_epoch_budget")
-        if key == "random_forest":
+        if key in {"random_forest", "surge_logistic"}:
             if budget is not None:
-                raise ArtifactError("Selected random_forest configuration must have null final_epoch_budget.")
+                raise ArtifactError(f"Selected {key} configuration must have null final_epoch_budget.")
         elif budget is None or int(budget) < 1 or int(budget) != budget:
             raise ArtifactError(f"Selected configuration {key} lacks a valid final epoch budget.")
 
+    # 3. Check the roster and summarize the software and data contract.
     roster = tuple(units)
     identities = [
         (unit.model_family, unit.condition, unit.seed, int(unit.target_year))

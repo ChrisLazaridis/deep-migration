@@ -86,6 +86,10 @@ def test_aggregation_rejects_missing_seed():
 
 
 def _fusion_descriptor(condition, seed, lineage, parent=None):
+    """Build a descriptor whose structural knockout has its own fitted lineage."""
+    from Comparison.registry import structural_knockout_lineage
+
+    # 1. Set the common experimental inputs on both types of model.
     entry = {
         "model_identity": f"fusion:{condition}:{seed}",
         "family": "fusion",
@@ -104,7 +108,20 @@ def _fusion_descriptor(condition, seed, lineage, parent=None):
         "final_epoch_budget": 3,
     }
     if parent:
-        entry["parent_model_identity"] = parent
+        # 2. Record the reduced model's actual tower set and parent identity.
+        entry.update({
+            "parent_model_identity": parent,
+            "parent_condition": parent.split(":")[1],
+            "parent_pairing_lineage_id": lineage,
+            "representation_knockout_component": "tower_b",
+            "representation_knockout_semantics": "tower_absent_from_model",
+            "active_towers": ["tower_a", "tower_c"],
+            "pairing_lineage_id": "reduced_lineage",
+            "initial_student_state_hash": "reduced_weights",
+        })
+        entry["ablation_pairing_lineage_id"] = structural_knockout_lineage(
+            {"model_identity": parent, "pairing_lineage_id": lineage}, entry,
+        )
     return ModelDescriptor.from_registry_entry(entry)
 
 

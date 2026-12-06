@@ -565,6 +565,20 @@ class OECDCutoffProvider:
         self, capability: Any, features: Any, scoring: Any | None = None,
         *, private_state_applied: bool = False,
     ) -> dict[str, Mapping[str, Any]]:
+        """Package cutoff-safe model inputs with the designated scoring gate.
+
+        Args:
+            capability: Sealed calendar and prediction masks [nodes, nodes].
+            features: Prepared family arrays, including one-column lag matrices
+                [rows, 1] for Random Forest and the surge classifier.
+            scoring: Optional sealed evaluation object. A target-free placeholder
+                is used for test-only direct packaging when it is omitted.
+            private_state_applied: Whether a caller supplied model-private history.
+
+        Returns:
+            Read-only data components indexed by model family.
+        """
+        # 1. Resolve shared metadata and gates before packaging any features.
         import numpy as np
 
         if scoring is None:
@@ -578,6 +592,7 @@ class OECDCutoffProvider:
             scoring = _NoTruthScoring()
         shared = self._shared_component_data(capability, features, scoring)
         shared["private_state_applied"] = bool(private_state_applied)
+        # 2. Build family data views over the same sealed temporal boundary.
         tower_a = {
             **shared,
             "status": "ready",
@@ -609,6 +624,16 @@ class OECDCutoffProvider:
             "train_years": self._array(features.rf_train_years),
             "validation_x": self._array(features.rf_validation_x),
             "validation_pairs": self._array(features.rf_validation_pairs),
+            "feature_names": ("lag_log1p_flow",),
+        }
+        surge_logistic = {
+            **shared,
+            "status": "ready",
+            "train_x": random_forest["train_x"],
+            "train_y": random_forest["train_y"],
+            "train_years": random_forest["train_years"],
+            "validation_x": random_forest["validation_x"],
+            "validation_pairs": random_forest["validation_pairs"],
             "feature_names": ("lag_log1p_flow",),
         }
         minakawa = {}
@@ -673,6 +698,7 @@ class OECDCutoffProvider:
             "tower_b": tower_b,
             "tower_c": tower_c,
             "random_forest": random_forest,
+            "surge_logistic": surge_logistic,
             **minakawa,
             "fusion": fusion,
             "gm_large": gm_large,
@@ -1138,6 +1164,25 @@ class SyntheticCutoffProvider:
         scoring_mode: str | None = None,
         state_override: Any | None = None,
     ) -> Mapping[str, Any]:
+        """Build a synthetic family payload with the real cutoff and truth contracts.
+
+        Args:
+            family: Requested model family, defaulting to Fusion.
+            train_cutoff_year: Last observable training year.
+            validation_year: Synthetic target year, defaulting to cutoff plus one.
+            phase: Development or rolling execution stage.
+            cutoff_year: Alternate cutoff argument when train_cutoff_year is absent.
+            scoring_mode: Optional scoring-policy override supported by the phase.
+            state_override: Optional finite history [years, nodes, nodes] for
+                non-rolling test calls.
+
+        Returns:
+            Synthetic feature payload and a still-sealed target truth gate.
+
+        Raises:
+            ArtifactError: If the family, cutoff, stage, or history violates the contract.
+        """
+        # 1. Resolve the calendar and generate observations through the cutoff.
         import numpy as np
 
         resolved_scoring_mode = scoring_mode_for_phase(phase, scoring_mode)
@@ -1168,6 +1213,7 @@ class SyntheticCutoffProvider:
             arrays["tower_c_dynamic"][:, :, : len(arrays["train_years"]), 0] = np.log1p(
                 arrays["finite"]
             ).transpose(1, 2, 0)
+        # 2. Package the observed history and defer target truth to its gate.
         labels = arrays["labels"]
         def target_truth() -> tuple[Any, Any]:
             target_arrays = self._arrays(int(validation_year), int(validation_year) + 1)
@@ -1239,6 +1285,13 @@ class SyntheticCutoffProvider:
                 "dynamic": arrays["tower_c_dynamic"],
             },
             "random_forest": {
+                **shared, "status": "ready", "train_x": arrays["rf_train_x"],
+                "train_y": arrays["rf_train_y"], "train_years": arrays["rf_train_years"],
+                "validation_x": arrays["rf_validation_x"],
+                "validation_pairs": arrays["rf_validation_pairs"],
+                "feature_names": ("lag_log1p_flow",),
+            },
+            "surge_logistic": {
                 **shared, "status": "ready", "train_x": arrays["rf_train_x"],
                 "train_y": arrays["rf_train_y"], "train_years": arrays["rf_train_years"],
                 "validation_x": arrays["rf_validation_x"],

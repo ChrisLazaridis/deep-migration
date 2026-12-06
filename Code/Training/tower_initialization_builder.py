@@ -48,13 +48,48 @@ def build_tower_initialization(
     seed: int,
     device: str = "cpu",
     event_log: list[str] | None = None,
+    representation_knockout: str | None = None,
 ) -> TowerInitialization:
-    """Pretrain A/B/C from scratch for one candidate/fold/seed."""
+    """Pretrain only active Towers from scratch for one fold and seed.
+
+    Args:
+        provider_payloads: Target-free family payloads for tower pretraining.
+        selection_registry: Selected tower settings and epoch budgets.
+        fold_id: Current development or target-local fold identifier.
+        train_cutoff_year: Last year included in pretraining features.
+        seed: Shared initialization seed for active towers.
+        device: Torch device used for pretraining.
+        event_log: Optional list receiving completed active tower names.
+        representation_knockout: Tower B or C to remove from this fit.
+
+    Returns:
+        A validated initialization containing only active tower states.
+
+    Raises:
+        ArtifactError: If selected settings or tower initialization are invalid.
+    """
+    # 1. Resolve the actual model inventory before loading or fitting any tower.
+    if representation_knockout not in {None, "tower_b", "tower_c"}:
+        raise ArtifactError("Unknown Fusion representation knockout.")
+    active_towers = tuple(
+        family for family in ("tower_a", "tower_b", "tower_c")
+        if family != representation_knockout
+    )
     configurations: dict[str, Mapping[str, Any]] = {}
     budgets: dict[str, int | None] = {}
     states: dict[str, Mapping[str, Any]] = {}
-    metadata: dict[str, Any] = {"source": "selected_hpo_configurations", "fold_id": str(fold_id)}
-    for family in ("tower_a", "tower_b", "tower_c"):
+    effective_selection = selection_registry.get("effective_selection", {})
+    source = (
+        effective_selection.get("neural_selection_source", "hpo")
+        if isinstance(effective_selection, Mapping) else "hpo"
+    )
+    metadata: dict[str, Any] = {
+        "source": str(source),
+        "fold_id": str(fold_id),
+        "representation_knockout": representation_knockout,
+        "active_towers": list(active_towers),
+    }
+    for family in active_towers:
         selected = _selection(selection_registry, family)
         parameters = selected.get("selected_parameters", selected.get("parameters"))
         if not isinstance(parameters, Mapping):
@@ -93,13 +128,14 @@ def build_tower_initialization(
             "scope_mode": getattr(features, "scope_mode", "expanding"),
         }
     if event_log is not None:
-        for family in ("tower_a", "tower_b", "tower_c"):
+        for family in active_towers:
             if f"fit {family}" not in event_log:
                 raise ArtifactError(f"Tower initialization event log lacks fit {family}.")
     initialization = TowerInitialization.create(
         fold_id=str(fold_id), train_cutoff_year=int(train_cutoff_year), seed=int(seed),
         selected_configurations=configurations, epoch_budgets=budgets,
         state_dicts=states, structural_metadata=metadata,
+        active_towers=active_towers,
     )
     initialization.validate(
         expected_fold_id=str(fold_id), expected_cutoff_year=int(train_cutoff_year),

@@ -64,12 +64,22 @@ show_gpu() {
         printf '  nvidia-smi unavailable\n'
         return 0
     fi
-    nvidia-smi --query-gpu=index,uuid,utilization.gpu,memory.used,memory.total \
-        --format=csv,noheader,nounits 2>/dev/null |
-        awk -F, -v wanted="$PHYSICAL_GPU" '$1 + 0 == wanted {print "  gpu=" $0}' || true
+    if [[ "$DGX_GPU_POLICY" == "1" ]]; then
+        nvidia-smi --query-gpu=index,uuid,utilization.gpu,memory.used,memory.total \
+            --format=csv,noheader,nounits 2>/dev/null |
+            awk -F, -v wanted="$DGX_GPU_UUID" \
+                '{gsub(/ /, "", $2)} $2 == wanted {print "  gpu=" $0}' || true
+    else
+        nvidia-smi --query-gpu=index,uuid,utilization.gpu,memory.used,memory.total \
+            --format=csv,noheader,nounits 2>/dev/null |
+            awk -F, -v wanted="$PHYSICAL_GPU" '$1 + 0 == wanted {print "  gpu=" $0}' || true
+    fi
     while IFS=',' read -r uuid pid process memory; do
         pid="${pid// /}"
         [[ -n "$pid" ]] || continue
+        if [[ "$DGX_GPU_POLICY" == "1" && "$uuid" != "$DGX_GPU_UUID" ]]; then
+            continue
+        fi
         command_line="$(ps -o args= -p "$pid" 2>/dev/null || true)"
         if [[ "$command_line" == *"$PROJECT_ROOT"* || "$command_line" == *"$OPS_ROOT"* ]]; then
             printf '  relevant_process=gpu_uuid=%s pid=%s command=%s memory=%s\n' "$uuid" "$pid" "$command_line" "$memory"

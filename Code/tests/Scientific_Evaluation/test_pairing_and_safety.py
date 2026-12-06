@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import inspect
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 
 from Ablations.repository_backend import RepositoryKnockoutBackend
 from Comparison.contracts import FINAL_SEEDS, KNOCKOUT_TOWERS, PARENT_FUSION_CONDITIONS
 from Comparison.paths import ComparisonRunLayout
+from Comparison.registry import structural_knockout_lineage
 from Evaluation.comparisons import _validate_pair, build_unpaired_comparisons
 from Evaluation.contracts import (
     AdapterCapability,
@@ -19,6 +22,7 @@ from Evaluation.contracts import (
     audit_adapter_surface,
 )
 from Evaluation.fixtures import synthetic_graph_artifacts
+from Evaluation.frozen_features import FrozenFeatureProvider
 from Evaluation.paths import EvaluationRunLayout
 from Evaluation.sequential_engine import run_frozen_model
 from Scientific_Protocol.artifacts import ArtifactError
@@ -32,6 +36,8 @@ def _fusion_descriptor(
     parent: str | None = None,
     overrides: dict | None = None,
 ) -> ModelDescriptor:
+    """Build a principal or structurally ablated Fusion descriptor for pairing checks."""
+    # 1. Set the shared seeds, budgets, and source settings.
     parent_condition = (
         parent.split(":")[1] if parent is not None else condition
     )
@@ -55,13 +61,27 @@ def _fusion_descriptor(
         "final_epoch_budget": 3,
     }
     if parent is not None:
-        entry["parent_model_identity"] = parent
-        entry["parent_condition"] = parent_condition
+        # 2. Give the reduced model its own state and preserve the parent link.
+        entry.update({
+            "parent_model_identity": parent,
+            "parent_condition": parent_condition,
+            "parent_pairing_lineage_id": lineage,
+            "representation_knockout_component": "tower_b",
+            "representation_knockout_semantics": "tower_absent_from_model",
+            "active_towers": ["tower_a", "tower_c"],
+            "pairing_lineage_id": "reduced_lineage",
+            "initial_student_state_hash": "reduced_weights",
+        })
+        entry["ablation_pairing_lineage_id"] = structural_knockout_lineage(
+            {"model_identity": parent, "pairing_lineage_id": lineage}, entry,
+        )
     entry.update(overrides or {})
     return ModelDescriptor.from_registry_entry(entry)
 
 
 def test_both_authorized_pair_classes_and_every_shared_lineage_field():
+    """Check shared full-model state and distinct structural state under controlled pairing."""
+    # 1. Approve both the shared full model and the separate structural initialization.
     rolling = _fusion_descriptor("rolling")
     distill = _fusion_descriptor(
         "rf_distill",
@@ -77,9 +97,9 @@ def test_both_authorized_pair_classes_and_every_shared_lineage_field():
     assert _validate_pair(
         rolling, knockout
     ) == "parent_vs_single_representation_knockout"
+    # 2. Reject a changed study input or inconsistent structural lineage.
     for field in (
         "tower_bundle_hash",
-        "initial_student_state_hash",
         "sampler_plan_hash",
         "randomness_plan_hash",
         "selected_config_hash",
@@ -95,6 +115,12 @@ def test_both_authorized_pair_classes_and_every_shared_lineage_field():
         )
         with pytest.raises(ArtifactError, match=field):
             _validate_pair(rolling, altered)
+    altered_state = _fusion_descriptor(
+        "rolling_knockout_tower_b", parent=rolling.model_identity,
+        overrides={"initial_student_state_hash": "different_state"},
+    )
+    with pytest.raises(ArtifactError, match="ablation-pairing lineage"):
+        _validate_pair(rolling, altered_state)
     unrelated = ModelDescriptor.from_registry_entry(
         {
             **rolling.entry,
@@ -105,6 +131,48 @@ def test_both_authorized_pair_classes_and_every_shared_lineage_field():
     )
     with pytest.raises(ArtifactError, match="Numeric seeds"):
         _validate_pair(rolling, unrelated)
+
+
+@pytest.mark.parametrize("knockout", ("tower_b", "tower_c"))
+def test_frozen_fusion_prepares_only_active_tower_windows(knockout):
+    """The frozen feature path works with the inactive source data absent."""
+    from torch_geometric.data import Data
+
+    class FixtureTowerA(torch.nn.Module):
+        """Return the provided synthetic node embeddings."""
+
+        def forward(self, nodes, _edges, _edge_features):
+            """Return input features [nodes, width] on the caller's device."""
+            return nodes  # [nodes, width]
+
+    # 1. Supply only the histories available to the structurally reduced model.
+    model = SimpleNamespace(
+        tower_a=FixtureTowerA(), variant="rolling",
+        tower_sequence_lengths={family: depth for family, depth in (("tower_b", 2), ("tower_c", 3)) if family != knockout},
+    )
+    snapshot = Data(
+        x=torch.ones((2, 4)), edge_index=torch.tensor([[0], [1]]), edge_attr=torch.ones((1, 1)),
+    )
+    provider = SimpleNamespace(tower_a_snapshot=lambda **_kwargs: snapshot)
+    if knockout != "tower_b":
+        provider.tower_b = {name: np.ones((2, 6, 2)) for name in ("x_econ", "x_conf", "x_soc")}
+    if knockout != "tower_c":
+        provider.tower_c_static = np.ones((2, 2, 4))  # [nodes, nodes, static_features]
+        provider.tower_c_dynamic = lambda _state: np.ones((2, 2, 6, 3))
+
+    # 2. Verify the retained feature slices and the shared reference dimensions.
+    batch, reference = FrozenFeatureProvider.fusion_batch(
+        provider, model=model, target_index=5,
+        source_indices=np.array([0]), destination_indices=np.array([1]),
+        state_before=np.ones((6, 2, 2)), device=torch.device("cpu"),
+    )
+    shared = {"z_a_src", "z_a_dst", "prob_feats"}
+    assert set(batch) == shared | (
+        {"c_stat", "c_dyn"} if knockout == "tower_b"
+        else {f"{branch}_{side}" for branch in ("be", "bc", "bs") for side in ("src", "dst")}
+    )
+    assert batch["prob_feats"].shape == (1, 4)
+    assert reference.shape == (1,)
 
 
 def test_deterministic_gm_is_explicitly_reused_unpaired_reference():

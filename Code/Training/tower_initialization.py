@@ -42,7 +42,14 @@ def _same_config(actual: Mapping[str, Any], expected: Mapping[str, Any]) -> bool
 
 @dataclass(frozen=True)
 class TowerInitialization:
-    """Actual selected Tower states used to initialize one Fusion trajectory."""
+    """Selected active Tower states used to initialize one Fusion trajectory.
+
+    Attributes:
+        active_towers: Tower families that are trained and present in Fusion.
+        selected_configurations: Selected configuration for each active tower.
+        epoch_budgets: Pretraining budget for each active tower.
+        state_dicts: Strictly loadable weights for each active tower.
+    """
 
     schema_version: str
     fold_id: str
@@ -52,8 +59,15 @@ class TowerInitialization:
     epoch_budgets: Mapping[str, int | None]
     state_dicts: Mapping[str, Mapping[str, Any]]
     structural_metadata: Mapping[str, Any] = field(default_factory=dict)
+    active_towers: tuple[str, ...] = TOWER_FAMILIES
 
     def __post_init__(self) -> None:
+        """Verify every active tower has finite, matching initialization fields.
+
+        Raises:
+            ArtifactError: If the schema, cutoff, active roster, or states are invalid.
+        """
+        # 1. Validate the initialization's protocol and historical cutoff.
         if self.schema_version != TOWER_INITIALIZATION_SCHEMA:
             raise ArtifactError("Unsupported TowerInitialization schema.")
         if not str(self.fold_id).strip():
@@ -68,13 +82,16 @@ class TowerInitialization:
         )
         if cutoff_year < 0 and compatibility != "historical_bundle_adapter":
             raise ArtifactError("TowerInitialization cutoff is malformed.")
-        if set(self.selected_configurations) != set(TOWER_FAMILIES):
-            raise ArtifactError("TowerInitialization must contain exactly Tower A/B/C configurations.")
-        if set(self.epoch_budgets) != set(TOWER_FAMILIES):
-            raise ArtifactError("TowerInitialization must contain exactly Tower A/B/C epoch budgets.")
-        if set(self.state_dicts) != set(TOWER_FAMILIES):
-            raise ArtifactError("TowerInitialization must contain exactly Tower A/B/C state dictionaries.")
-        for family in TOWER_FAMILIES:
+        # 2. Check that the selected configurations and tensors cover the active set.
+        active = tuple(self.active_towers)
+        if not active or len(set(active)) != len(active) or not set(active) <= set(TOWER_FAMILIES):
+            raise ArtifactError("TowerInitialization active tower inventory is invalid.")
+        if any(set(value) != set(active) for value in (
+            self.selected_configurations, self.epoch_budgets, self.state_dicts,
+        )):
+            raise ArtifactError("TowerInitialization fields must match its active tower inventory.")
+        object.__setattr__(self, "active_towers", active)
+        for family in active:
             if not isinstance(self.selected_configurations[family], Mapping):
                 raise ArtifactError(f"{family} TowerInitialization configuration is not a mapping.")
             budget = self.epoch_budgets[family]
@@ -97,18 +114,34 @@ class TowerInitialization:
         epoch_budgets: Mapping[str, int | None],
         state_dicts: Mapping[str, Mapping[str, Any]],
         structural_metadata: Mapping[str, Any] | None = None,
+        active_towers: tuple[str, ...] = TOWER_FAMILIES,
     ) -> "TowerInitialization":
+        """Create a copied initialization record for the requested towers.
+
+        Args:
+            fold_id: Development or target-local training fold identifier.
+            train_cutoff_year: Last year included in tower pretraining.
+            seed: Seed shared by the fitted active towers.
+            selected_configurations: Configuration keyed by active tower family.
+            epoch_budgets: Positive pretraining budget keyed by active tower.
+            state_dicts: Finite tower weights keyed by active tower.
+            structural_metadata: Additional JSON-safe training context.
+            active_towers: Ordered family inventory. Defaults to all towers.
+
+        Returns:
+            A defensive copy of the active tower configurations and weights.
+        """
+        active = tuple(active_towers)
         return cls(
             schema_version=TOWER_INITIALIZATION_SCHEMA,
             fold_id=str(fold_id),
             train_cutoff_year=int(train_cutoff_year),
             seed=int(seed),
-            selected_configurations={
-                family: dict(selected_configurations[family]) for family in TOWER_FAMILIES
-            },
-            epoch_budgets={family: epoch_budgets[family] for family in TOWER_FAMILIES},
-            state_dicts={family: _copy_state(state_dicts[family]) for family in TOWER_FAMILIES},
+            selected_configurations={family: dict(selected_configurations[family]) for family in active},
+            epoch_budgets={family: epoch_budgets[family] for family in active},
+            state_dicts={family: _copy_state(state_dicts[family]) for family in active},
             structural_metadata=dict(structural_metadata or {}),
+            active_towers=active,
         )
 
     @classmethod
@@ -147,6 +180,7 @@ class TowerInitialization:
             epoch_budgets={family: bundle.get("epoch_budgets", {}).get(family, None) for family in TOWER_FAMILIES},
             state_dicts={family: states[family] for family in TOWER_FAMILIES},
             structural_metadata={"compatibility": "historical_bundle_adapter"},
+            active_towers=TOWER_FAMILIES,
         )
 
     def validate(
@@ -167,16 +201,18 @@ class TowerInitialization:
         if expected_seed is not None and self.seed != int(expected_seed):
             raise ArtifactError("TowerInitialization seed differs from expected seed.")
         if expected_configurations is not None:
-            for family in TOWER_FAMILIES:
+            if set(expected_configurations) != set(self.active_towers):
+                raise ArtifactError("Expected tower configurations differ from active towers.")
+            for family in self.active_towers:
                 if not _same_config(self.selected_configurations[family], expected_configurations[family]):
                     raise ArtifactError(f"TowerInitialization {family} configuration differs from selected configuration.")
         if expected_epoch_budgets is not None:
             if dict(self.epoch_budgets) != dict(expected_epoch_budgets):
                 raise ArtifactError("TowerInitialization epoch budgets differ from selected budgets.")
         if expected_modules is not None:
-            if set(expected_modules) != set(TOWER_FAMILIES):
-                raise ArtifactError("Expected Tower module set is incomplete.")
-            for family in TOWER_FAMILIES:
+            if set(expected_modules) != set(self.active_towers):
+                raise ArtifactError("Expected Tower module set differs from active towers.")
+            for family in self.active_towers:
                 module = expected_modules[family].cpu()
                 expected_state = module.state_dict()
                 actual_state = self.state_dicts[family]
@@ -196,6 +232,7 @@ class TowerInitialization:
                     ) from exc
 
     def copy(self) -> "TowerInitialization":
+        """Return an independent copy of the active tower states and settings."""
         return TowerInitialization.create(
             fold_id=self.fold_id,
             train_cutoff_year=self.train_cutoff_year,
@@ -204,6 +241,7 @@ class TowerInitialization:
             epoch_budgets=self.epoch_budgets,
             state_dicts=self.state_dicts,
             structural_metadata=self.structural_metadata,
+            active_towers=self.active_towers,
         )
 
     def to_metadata(self) -> dict[str, Any]:
@@ -218,6 +256,7 @@ class TowerInitialization:
             },
             "epoch_budgets": dict(self.epoch_budgets),
             "structural_metadata": dict(self.structural_metadata),
+            "active_towers": list(self.active_towers),
         }
 
 

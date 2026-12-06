@@ -16,15 +16,23 @@ from Scientific_Protocol.methodology_artifacts import (
     atomic_write_json,
     read_json_object,
 )
+from Scientific_Protocol.constants import LOCKED_SEARCH_SPACES, TUNER_CONTRACTS
+from Scientific_Protocol.fusion_parameters import normalize_fusion_parameters
+from Tuning.families import SURGE_C_VALUES
+from Tuning.neural_presets import (
+    FUSION_ARCHITECTURE, FUSION_POST_BURN_IN_EPOCHS, FUSION_PRESET,
+    NEURAL_PRESET_VERSION, TOWER_EPOCHS, TOWER_PRESETS,
+)
 
 
 SELECTION_REGISTRY_SCHEMA = "canonical_selection_registry_v1"
 SELECTION_REGISTRY_FILE = "selection_registry.json"
-REQUIRED_SELECTION_KEYS = (
-    "tower_a", "tower_b", "tower_c", "random_forest",
+MANDATORY_SELECTION_KEYS = (
+    "random_forest", "surge_logistic",
     "minakawa_ggae_gravity", "minakawa_mlp_paper", "minakawa_mlp_rich",
-    "fusion:rolling", "fusion:rf_distill",
 )
+NEURAL_SELECTION_KEYS = (*TOWER_PRESETS, *(f"fusion:{c}" for c in FUSION_POST_BURN_IN_EPOCHS))
+REQUIRED_SELECTION_KEYS = (*MANDATORY_SELECTION_KEYS, *NEURAL_SELECTION_KEYS)
 
 
 @contextmanager
@@ -218,3 +226,135 @@ def selected_parameters(
 
 def registry_path(output_root: Path | str) -> Path:
     return Path(output_root) / SELECTION_REGISTRY_FILE
+
+
+def fusion_hpo_training_inputs(selections: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the tower and RF settings on which both Fusion winners depend.
+
+    Args:
+        selections: Completed HPO records indexed by family.
+
+    Returns:
+        Mapping of prerequisite family keys to model settings and epoch budgets.
+    """
+    return {
+        key: {
+            "selected_parameters": dict(selections[key]["selected_parameters"]),
+            "final_epoch_budget": selections[key]["final_epoch_budget"],
+        }
+        for key in (*TOWER_PRESETS, "random_forest")
+    }
+
+
+def _validate_experiment_entry(key: str, entry: Mapping[str, Any]) -> None:
+    """Check a completed experiment selection against its locked family settings.
+
+    Args:
+        key: Family key, including a condition suffix for Fusion.
+        entry: Normalized selection registry entry.
+
+    Raises:
+        ArtifactError: If the family, settings, or epoch budget is incompatible.
+    """
+    # 1. Check the family identity and budget that the final fit will use.
+    family, _, condition = key.partition(":")
+    if entry["family"] != family or entry["condition"] != (condition or None):
+        raise ArtifactError(f"Selection {key} has a different family or condition.")
+    budget = entry["final_epoch_budget"]
+    maximum = None if family == "surge_logistic" else TUNER_CONTRACTS[family].max_epochs
+    if (maximum is None and budget is not None) or (
+        maximum is not None and (budget is None or not 1 <= budget <= maximum)
+    ):
+        raise ArtifactError(f"Selection {key} has an invalid final epoch budget.")
+
+    # 2. Check sampled values before passing them to a fit or trusting a winner.
+    parameters = entry["selected_parameters"]
+    if family == "surge_logistic":
+        value = parameters.get("C")
+        if set(parameters) != {"C"} or type(value) not in (int, float) or value not in SURGE_C_VALUES:
+            raise ArtifactError("Surge logistic selection requires a regularization C from its locked grid.")
+        return
+    space = LOCKED_SEARCH_SPACES[family]
+    if family.startswith("minakawa_"):
+        space = {**LOCKED_SEARCH_SPACES["minakawa_common"], **space}
+    if family == "fusion":
+        normalize_fusion_parameters(parameters)
+    for name, spec in space.items():
+        if name not in parameters:
+            raise ArtifactError(f"Selection {key} lacks its {name!r} parameter.")
+        value = parameters[name]
+        if spec["kind"] == "categorical":
+            valid = value in spec["values"]
+        else:
+            valid = type(value) in (float, int) and spec["low"] <= value <= spec["high"]
+        if not valid:
+            raise ArtifactError(f"Selection {key} has an invalid {name!r} parameter.")
+
+
+def resolve_experiment_selections(
+    path: Path | str, *, expected_run_id: str | None = None, require_neural: bool = False,
+) -> dict[str, Any]:
+    """Resolve mandatory HPO and one coherent source for neural settings.
+
+    Args:
+        path: Path to the persisted HPO selection registry.
+        expected_run_id: Experiment identifier to require, when specified.
+        require_neural: Require compatible neural winners for the optional HPO audit.
+
+    Returns:
+        In-memory registry with effective selections and neural source metadata.
+
+    Raises:
+        ArtifactError: If required benchmark records or a requested neural result are invalid.
+    """
+    # 1. Benchmark winners are prerequisites for either neural source.
+    if not Path(path).is_file():
+        raise ArtifactError(f"Mandatory comparison HPO has no selection registry at {path}.")
+    registry = load_selection_registry(path, expected_run_id=expected_run_id)
+    selections = registry["selections"]
+    missing = sorted(set(MANDATORY_SELECTION_KEYS) - selections.keys())
+    if missing:
+        raise ArtifactError(f"Mandatory comparison HPO selections are missing: {missing}.")
+    for key in MANDATORY_SELECTION_KEYS:
+        _validate_experiment_entry(key, selections[key])
+
+    # 2. Keep the paired winners and their tower choices together.
+    source = "hpo"
+    try:
+        missing = sorted(set(NEURAL_SELECTION_KEYS) - selections.keys())
+        if missing:
+            raise ArtifactError(f"Neural HPO selections are missing: {missing}.")
+        inputs = fusion_hpo_training_inputs(selections)
+        for key in NEURAL_SELECTION_KEYS:
+            entry = selections[key]
+            _validate_experiment_entry(key, entry)
+            protocol = entry["hpo_protocol"]
+            if key.startswith("fusion:") and (
+                protocol.get("fusion_architecture") != FUSION_ARCHITECTURE
+                or protocol.get("training_inputs") != inputs
+            ):
+                raise ArtifactError(f"Selection {key} belongs to another Fusion architecture or training setup.")
+    except ArtifactError:
+        if require_neural:
+            raise
+        source = NEURAL_PRESET_VERSION
+        for family, parameters in TOWER_PRESETS.items():
+            selections[family] = selection_record(
+                family=family, parameters=parameters, final_epoch_budget=TOWER_EPOCHS[family],
+                source_selection=NEURAL_PRESET_VERSION,
+            )
+        for condition, budget in FUSION_POST_BURN_IN_EPOCHS.items():
+            selections[f"fusion:{condition}"] = selection_record(
+                family="fusion", condition=condition, parameters=FUSION_PRESET,
+                final_epoch_budget=budget, source_selection=NEURAL_PRESET_VERSION,
+            )
+        for key in NEURAL_SELECTION_KEYS:
+            _validate_experiment_entry(key, selections[key])
+
+    # 3. Publish the choice in memory. HPO remains the only registry writer.
+    registry["effective_selection"] = {
+        "fusion_architecture": FUSION_ARCHITECTURE,
+        "neural_selection_source": source,
+        "selections": {key: selections[key] for key in REQUIRED_SELECTION_KEYS},
+    }
+    return registry

@@ -236,6 +236,9 @@ _FAMILY_COMPONENT_FIELDS = {
     "random_forest": frozenset({
         "train_x", "train_y", "train_years", "validation_x", "validation_pairs",
     }),
+    "surge_logistic": frozenset({
+        "train_x", "train_y", "train_years", "validation_x", "validation_pairs",
+    }),
     "minakawa_ggae_gravity": frozenset({"variant", "node_features", "edge_features"}),
     "minakawa_mlp_paper": frozenset({"variant", "node_features", "edge_features"}),
     "minakawa_mlp_rich": frozenset({"variant", "node_features", "edge_features"}),
@@ -857,7 +860,16 @@ def repository_fusion_runner(**kwargs: Any) -> Mapping[str, Any]:
 def score_prediction_only_frame(
     prediction_frame: Any, scoring_view: Any, *, event_log: list[str] | None = None,
 ) -> Any:
-    """Score an immutable prediction frame against an opened cohort view."""
+    """Score flow or surge predictions against an opened cohort view.
+
+    Args:
+        prediction_frame: Immutable prediction rows, with pair keys [M].
+        scoring_view: Opened cohort truth and evaluation masks, [N, N].
+        event_log: Optional mutable lifecycle log updated after scoring.
+
+    Returns:
+        Per-corridor scored rows; surge rows contain classification fields only.
+    """
     import numpy as np
     import pandas as pd
     from Evaluation.flow import canonical_log_to_flow, FlowReconstructionError
@@ -872,6 +884,11 @@ def score_prediction_only_frame(
     columns = frame["destination_idx"].to_numpy(dtype=np.int64)
     if len(set(zip(rows.tolist(), columns.tolist()))) != len(frame):
         raise ArtifactError("Rolling prediction frame contains duplicate prediction keys.")
+
+    if str(frame["prediction_kind"].iloc[0]) == "surge_probability":
+        return _score_surge_prediction_frame(
+            frame, scoring_view, rows=rows, columns=columns, event_log=event_log,
+        )
 
     predicted_log = frame["predicted_log"].to_numpy(dtype=np.float64)
     if not np.all(np.isfinite(predicted_log)):
@@ -1025,6 +1042,99 @@ def score_prediction_only_frame(
     return result
 
 
+def _score_surge_prediction_frame(
+    frame: Any,
+    scoring_view: Any,
+    *,
+    rows: Any,
+    columns: Any,
+    event_log: list[str] | None = None,
+) -> Any:
+    """Score classifier probabilities on observed-lag bilateral corridors.
+
+    Args:
+        frame: Validated surge prediction rows, one row per inference pair [M].
+        scoring_view: Opened truth, observed, inference, and evaluation masks [N, N].
+        rows: Source indices for each row, [M], int64.
+        columns: Destination indices for each row, [M], int64.
+        event_log: Optional lifecycle log updated after scoring.
+
+    Returns:
+        Classification-only rows with truth null for missing current observations.
+
+    Raises:
+        ArtifactError: If cohort masks or prior state do not match the predictions.
+    """
+    import numpy as np
+    import pandas as pd
+
+    from Evaluation.rolling_artifacts import validate_prediction_only_frame
+    from Tuning.surge_logistic import surge_labels
+
+    frame = validate_prediction_only_frame(frame)
+    raw = np.asarray(scoring_view.raw_targets, dtype=np.float64)  # [N, N]
+    observed = np.asarray(scoring_view.observed_mask, dtype=bool)  # [N, N]
+    eligible = np.asarray(scoring_view.metric_eligible, dtype=bool)  # [N, N]
+    inference = getattr(scoring_view, "inference_eligible", None)
+    if inference is None:
+        inference = np.zeros(raw.shape, dtype=bool)  # [N, N]
+        inference[rows, columns] = True
+    inference = np.asarray(inference, dtype=bool)  # [N, N]
+    evaluation = getattr(scoring_view, "evaluation_edge_mask", None)
+    if evaluation is None:
+        raise ArtifactError("Surge scoring view lacks its fixed evaluation mask.")
+    evaluation = np.asarray(evaluation, dtype=bool)  # [N, N]
+    if any(value.shape != raw.shape for value in (observed, eligible, inference, evaluation)):
+        raise ArtifactError("Surge scoring truth and cohort masks are not shape-aligned.")
+    expected_rows, expected_columns = np.where(inference)
+    if not np.array_equal(rows, expected_rows) or not np.array_equal(columns, expected_columns):
+        raise ArtifactError("Surge predictions do not exactly cover the inference universe.")
+    if int(frame["target_year"].iloc[0]) != int(scoring_view.validation_year):
+        raise ArtifactError("Surge prediction target year differs from its scoring view.")
+    if np.any(eligible & ~evaluation) or np.any(evaluation & ~inference):
+        raise ArtifactError("Surge scoring eligibility escapes the fixed bilateral cohort.")
+
+    previous_log = frame["previous_log"].to_numpy(dtype=np.float64)  # [M]
+    probabilities = frame["surge_probability"].to_numpy(dtype=np.float64)  # [M]
+    decisions = frame["predicted_surge"].to_numpy(dtype=bool)  # [M]
+    observed_rows = observed[rows, columns] & np.isfinite(raw[rows, columns])  # [M]
+    score_rows = eligible[rows, columns] & observed_rows & np.isfinite(previous_log)  # [M]
+    true_surge = np.full(len(rows), np.nan, dtype=np.float64)  # [M]
+    true_surge[score_rows] = surge_labels(
+        np.log1p(raw[rows[score_rows], columns[score_rows]]),
+        previous_log[score_rows],
+    )
+    result = pd.DataFrame({
+        "model_family": frame["model_family"].astype(str).to_numpy(),
+        "prediction_kind": np.full(len(rows), "surge_probability", dtype=object),
+        "condition": frame["condition"].to_numpy(),
+        "seed": frame["seed"].to_numpy(),
+        "target_year": frame["target_year"].to_numpy(dtype=np.int64),
+        "year_idx": frame["year_idx"].to_numpy(dtype=np.int64),
+        "source_idx": rows.astype(np.int64),
+        "destination_idx": columns.astype(np.int64),
+        "nationality": frame["nationality"].astype(str).to_numpy(),
+        "destination": frame["destination"].astype(str).to_numpy(),
+        "corridor": frame["corridor"].astype(str).to_numpy(),
+        "surge_probability": probabilities,
+        "predicted_surge": decisions,
+        "true_surge": true_surge,
+        "target_observed": observed_rows,
+        "inference_eligible": np.ones(len(rows), dtype=bool),
+        "evaluation_edge_eligible": evaluation[rows, columns],
+        "eligible": score_rows,
+        "previous_log": previous_log,
+        "prev_flow": frame["prev_flow_used"].to_numpy(dtype=np.float64),
+        "prev_lag_source": frame["prev_lag_source"].astype(str).to_numpy(),
+        "training_edge": frame["training_edge"].to_numpy(dtype=bool),
+    })
+    if result["corridor"].duplicated().any():
+        raise ArtifactError("Surge evaluation ledger contains duplicate corridors.")
+    if event_log is not None:
+        event_log.append("score")
+    return result
+
+
 def _score_prediction_ledger(
     *, prediction_frame: Any, scoring_view: Any,
     event_log: list[str] | None = None,
@@ -1078,8 +1188,24 @@ def _rolling_ledger(
 def _write_rolling_prediction(
     *, capability: Any, prediction: Any, kwargs: Mapping[str, Any],
     event_log: list[str],
+    prediction_kind: str = "log_flow",
+    surge_probabilities: Any | None = None,
+    predicted_surge: Any | None = None,
 ) -> Mapping[str, Any] | None:
-    """Persist the canonical prediction-only artifact when requested."""
+    """Persist cutoff-safe flow or classifier outputs when requested.
+
+    Args:
+        capability: Provider capability with inference mask [N, N].
+        prediction: Log-flow matrix [N, N], or null for a classifier.
+        kwargs: Rolling identity and prediction-only destination.
+        event_log: Lifecycle events appended after the artifact is written.
+        prediction_kind: ``log_flow`` or ``surge_probability``.
+        surge_probabilities: Pair-aligned positive probabilities [M].
+        predicted_surge: Pair-aligned decisions [M].
+
+    Returns:
+        Artifact metadata, or null when no prediction-only path was requested.
+    """
     import numpy as np
 
     destination = kwargs.get("prediction_only_path")
@@ -1094,6 +1220,9 @@ def _write_rolling_prediction(
         condition=kwargs.get("condition"), seed=kwargs.get("seed"),
         training_cutoff=int(kwargs["train_cutoff_year"]),
         selected_config_name=str(kwargs.get("selected_config_name", "")),
+        prediction_kind=prediction_kind,
+        surge_probabilities=surge_probabilities,
+        predicted_surge=predicted_surge,
     )
     path, digest = write_prediction_only_frame(destination, frame)
     event_log.append("prediction_materialized")
@@ -1104,7 +1233,11 @@ def _write_rolling_prediction(
         "prediction_artifact_schema": PREDICTION_ONLY_SCHEMA,
         "prediction_artifact_columns": list(frame.columns),
         "prediction_artifact_row_count": int(len(frame)),
-        "prediction": np.asarray(prediction, dtype=np.float64),
+        "prediction_kind": prediction_kind,
+        "prediction": (
+            np.asarray(prediction, dtype=np.float64)
+            if prediction is not None else None
+        ),
         "event_log": list(event_log),
     }
 
@@ -1300,6 +1433,76 @@ def _resume_random_forest_rolling_prediction(**kwargs: Any) -> Mapping[str, Any]
     )
 
 
+def _resume_surge_logistic_rolling_prediction(**kwargs: Any) -> Mapping[str, Any]:
+    """Recreate classifier probabilities from a committed rolling checkpoint.
+
+    Args:
+        kwargs: Committed checkpoint metadata and fresh target-free provider data.
+
+    Returns:
+        Prediction artifact metadata with pair-aligned probabilities and decisions.
+
+    Raises:
+        ArtifactError: If the checkpoint or selected C differs from the rolling unit.
+    """
+    import numpy as np
+
+    from Tuning.surge_logistic import PROBABILITY_THRESHOLD, predict_probabilities
+
+    component = _component(kwargs["provider_payload"], "surge_logistic")
+    features, capability, _ = _family_objects(component, "surge_logistic")
+    checkpoint = _load_rolling_checkpoint(
+        kwargs["checkpoint_path"], expected_sha256=kwargs.get("checkpoint_sha256"),
+        expected_schema=kwargs.get("checkpoint_schema"),
+    )
+    expected_configuration = dict(kwargs["parameters"])
+    if (
+        checkpoint.get("family") != "surge_logistic"
+        or checkpoint.get("condition") != kwargs.get("condition")
+        or checkpoint.get("seed") is not None
+        or int(checkpoint.get("target_year", -1)) != int(kwargs["validation_year"])
+        or checkpoint.get("configuration") != expected_configuration
+        or int(checkpoint.get("cutoff_year", -1)) != int(kwargs["train_cutoff_year"])
+        or int(checkpoint.get("training_cutoff", -1)) != int(kwargs["train_cutoff_year"])
+        or int(checkpoint.get("validation_year", -1)) != int(kwargs["validation_year"])
+        or checkpoint.get("selected_config_name") != str(kwargs.get("selected_config_name", ""))
+        or checkpoint.get("feature_names") != ["lag_log1p_flow"]
+        or checkpoint.get("probability_threshold") != PROBABILITY_THRESHOLD
+    ):
+        raise ArtifactError("Surge logistic checkpoint differs from its selected rolling unit.")
+    state = checkpoint.get("state_dict")
+    if not isinstance(state, Mapping):
+        raise ArtifactError("Surge logistic rolling checkpoint lacks its state mapping.")
+    estimator = state.get("estimator")
+    constant_class = state.get("constant_class")
+    if estimator is not None and constant_class is not None:
+        raise ArtifactError("Surge logistic checkpoint mixes a fitted and constant model.")
+    probabilities = predict_probabilities(
+        estimator, constant_class, features.rf_validation_x,
+    )  # [M]
+    pairs = np.asarray(features.rf_validation_pairs, dtype=np.int64)  # [M, 2]
+    rows, columns = np.where(capability.prediction.prediction_eligible)
+    expected_pairs = set(zip(rows.astype(int), columns.astype(int)))
+    actual_pairs = set(zip(pairs[:, 0].astype(int), pairs[:, 1].astype(int)))
+    if actual_pairs != expected_pairs or len(actual_pairs) != len(pairs):
+        raise ArtifactError("Surge logistic resume pairs do not cover the inference universe.")
+    if probabilities.shape != (len(pairs),):
+        raise ArtifactError("Surge logistic resume probabilities are not pair-aligned.")
+    decisions = probabilities >= PROBABILITY_THRESHOLD  # [M]
+    artifact = _write_rolling_prediction(
+        capability=capability,
+        prediction=None,
+        kwargs=kwargs,
+        event_log=["resume surge_logistic"],
+        prediction_kind="surge_probability",
+        surge_probabilities=probabilities,
+        predicted_surge=decisions,
+    )
+    if artifact is None:
+        raise ArtifactError("Surge logistic resume requires a prediction-only destination.")
+    return {**artifact, "checkpoint_path": Path(kwargs["checkpoint_path"])}
+
+
 def _resume_gm_large_rolling_prediction(**kwargs: Any) -> Mapping[str, Any]:
     import numpy as np
     import pandas as pd
@@ -1438,6 +1641,8 @@ def resume_repository_rolling_prediction(
         return _rolling_deterministic_result(**merged)
     if family == "random_forest":
         return _resume_random_forest_rolling_prediction(**merged)
+    if family == "surge_logistic":
+        return _resume_surge_logistic_rolling_prediction(**merged)
     if family == "gm_large":
         return _resume_gm_large_rolling_prediction(**merged)
     if family == "fusion":
@@ -1699,6 +1904,123 @@ def _rolling_random_forest_result(**kwargs: Any) -> Mapping[str, Any]:
     return result_value
 
 
+def _rolling_surge_logistic_result(**kwargs: Any) -> Mapping[str, Any]:
+    """Fit one deterministic class-balanced annual surge classifier.
+
+    Args:
+        kwargs: Selected C, causal feature payload, paths, and rolling identity.
+
+    Returns:
+        Checkpoint and prediction-only artifact metadata for the surge model.
+
+    Raises:
+        ArtifactError: If feature pairs or cutoff boundaries are malformed.
+    """
+    import io
+    import numpy as np
+    import torch
+
+    from Scientific_Protocol.artifacts import atomic_write_bytes
+    from Tuning.surge_logistic import (
+        PROBABILITY_THRESHOLD, fit_classifier, predict_probabilities, surge_labels,
+    )
+
+    component = _component(kwargs["provider_payload"], "surge_logistic")
+    features, capability, scorer = _family_objects(component, "surge_logistic")
+    configuration = dict(kwargs["parameters"])
+    if set(configuration) != {"C"}:
+        raise ArtifactError("Surge logistic rolling configuration must contain only C.")
+    if kwargs.get("seed") is not None:
+        raise ArtifactError("Surge logistic rolling fit must be seed invariant.")
+    regularization = float(configuration["C"])
+    train_x = np.asarray(features.rf_train_x, dtype=np.float64)  # [N, 1]
+    train_years = np.asarray(features.rf_train_years, dtype=np.int64)  # [N]
+    validation_x = np.asarray(features.rf_validation_x, dtype=np.float64)  # [M, 1]
+    pairs = np.asarray(features.rf_validation_pairs, dtype=np.int64)  # [M, 2]
+    cutoff_year = int(kwargs["train_cutoff_year"])
+    validation_year = int(kwargs["validation_year"])
+    if (
+        train_x.ndim != 2 or train_x.shape[1] != 1
+        or len(train_x) != len(features.rf_train_y) or len(train_x) != len(train_years)
+        or not len(train_x) or not np.all(np.isfinite(train_x))
+        or validation_x.ndim != 2 or validation_x.shape[1] != 1
+        or pairs.ndim != 2 or pairs.shape[1] != 2
+        or len(validation_x) != len(pairs) or not len(pairs)
+        or not np.all(np.isfinite(validation_x))
+        or np.any(train_years > cutoff_year) or np.any(train_years >= validation_year)
+    ):
+        raise ArtifactError("Surge logistic rolling features violate the causal data contract.")
+    train_y = surge_labels(features.rf_train_y, train_x[:, 0])  # [N]
+    rows, columns = np.where(capability.prediction.prediction_eligible)
+    expected_pairs = set(zip(rows.astype(int), columns.astype(int)))
+    actual_pairs = set(zip(pairs[:, 0].astype(int), pairs[:, 1].astype(int)))
+    if actual_pairs != expected_pairs or len(actual_pairs) != len(pairs):
+        raise ArtifactError("Surge logistic rolling pairs do not cover the inference universe.")
+    estimator, constant_class = fit_classifier(
+        train_x, train_y, regularization=regularization,
+    )
+    probabilities = predict_probabilities(estimator, constant_class, validation_x)  # [M]
+    decisions = probabilities >= PROBABILITY_THRESHOLD  # [M]
+    if int(getattr(scorer, "reveal_count", 0)) != 0:
+        raise ArtifactError("Outer surge logistic fit opened target truth before prediction.")
+
+    checkpoint_path = Path(kwargs["checkpoint_path"])
+    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+    checkpoint = {
+        "schema_version": "methodology_v2_surge_logistic_rolling_checkpoint_v1",
+        "family": "surge_logistic",
+        "condition": kwargs.get("condition"),
+        "seed": None,
+        "training_cutoff": cutoff_year,
+        "cutoff_year": cutoff_year,
+        "validation_year": validation_year,
+        "target_year": validation_year,
+        "selected_config_name": str(kwargs.get("selected_config_name", "")),
+        "configuration": configuration,
+        "feature_names": ["lag_log1p_flow"],
+        "event_definition": "target_log - previous_log > 0.35",
+        "probability_threshold": PROBABILITY_THRESHOLD,
+        "estimator_type": type(estimator).__name__ if estimator is not None else "constant_class",
+        "state_dict": {"estimator": estimator, "constant_class": constant_class},
+        "components": {"estimator_or_constant": True},
+        "structural_metadata": {
+            "feature_count": int(train_x.shape[1]),
+            "train_row_count": int(len(train_x)),
+            "train_year_min": int(np.min(train_years)),
+            "train_year_max": int(np.max(train_years)),
+            "validation_row_count": int(len(pairs)),
+            "causal_train_year_max": int(np.max(train_years)),
+        },
+    }
+    buffer = io.BytesIO()
+    torch.save(checkpoint, buffer)
+    atomic_write_bytes(checkpoint_path, buffer.getvalue())
+    event_log = ["fit surge_logistic"]
+    artifact = _write_rolling_prediction(
+        capability=capability,
+        prediction=None,
+        kwargs=kwargs,
+        event_log=event_log,
+        prediction_kind="surge_probability",
+        surge_probabilities=probabilities,
+        predicted_surge=decisions,
+    )
+    if artifact is None:
+        raise ArtifactError("Surge logistic fit requires a prediction-only destination.")
+    return {
+        **artifact,
+        "checkpoint_path": checkpoint_path,
+        "checkpoint_schema": checkpoint["schema_version"],
+        "checkpoint_components": {"estimator_or_constant": True},
+        "fresh_fit": True,
+        "fresh_components": ["surge_logistic"],
+        "fit_cutoff_year": cutoff_year,
+        "random_state": None,
+        "final_epoch_budget": None,
+        "estimator_type": checkpoint["estimator_type"],
+    }
+
+
 def _rolling_fusion_result(**kwargs: Any) -> Mapping[str, Any]:
     """Fresh target-local Fusion fit, including inherited representation knockouts."""
     import numpy as np
@@ -1713,8 +2035,19 @@ def _rolling_fusion_result(**kwargs: Any) -> Mapping[str, Any]:
     payloads = kwargs.get("provider_payloads")
     if not isinstance(payloads, Mapping):
         raise ArtifactError("Fusion rolling requires family-specific provider payloads.")
+    condition_label = str(kwargs.get("condition") or "rolling")
+    parent_condition = "rf_distill" if condition_label.startswith("rf_distill") else "rolling"
+    knockout = None
+    if "_knockout_" in condition_label:
+        knockout = condition_label.split("_knockout_", 1)[1]
+        if knockout not in KNOCKOUT_TOWERS:
+            raise ArtifactError("Unknown Fusion representation knockout.")
+    active_towers = tuple(
+        family for family in ("tower_a", "tower_b", "tower_c")
+        if family != knockout
+    )
     missing_payloads = sorted(
-        set(("fusion", "tower_a", "tower_b", "tower_c", "random_forest"))
+        set(("fusion", *active_towers, "random_forest"))
         - set(payloads)
     )
     if missing_payloads:
@@ -1738,6 +2071,7 @@ def _rolling_fusion_result(**kwargs: Any) -> Mapping[str, Any]:
         provider_payloads=payloads, selection_registry=registry,
         fold_id=str(capability.fold_id), train_cutoff_year=int(capability.train_end_year),
         seed=seed, device=str(kwargs.get("device", "cpu")), event_log=event_log,
+        representation_knockout=knockout,
     )
     validate_tower_initialization(initialization, expected_seed=seed)
     selections = registry.get("selections", {})
@@ -1747,13 +2081,6 @@ def _rolling_fusion_result(**kwargs: Any) -> Mapping[str, Any]:
         selected_rf_configuration=rf_parameters,
         target_year=int(capability.validation_year),
     )
-    condition_label = str(kwargs.get("condition") or "rolling")
-    parent_condition = "rf_distill" if condition_label.startswith("rf_distill") else "rolling"
-    knockout = None
-    if "_knockout_" in condition_label:
-        knockout = condition_label.split("_knockout_", 1)[1]
-        if knockout not in KNOCKOUT_TOWERS:
-            raise ArtifactError("Unknown Fusion representation knockout.")
     parameters = dict(kwargs["parameters"])
     post_budget = parameters.pop("final_epoch_budget", None)
     if post_budget is None:
@@ -1768,13 +2095,15 @@ def _rolling_fusion_result(**kwargs: Any) -> Mapping[str, Any]:
         selected_rf_configuration=rf_parameters,
     )
     training = adapter._materialize_samples(
-        capability, adapter._new_model(parameters, parent_condition), validation=False,
+        capability, adapter._new_model(parameters, parent_condition, knockout), validation=False,
     )
     validation = adapter._materialize_samples(
-        capability, adapter._new_model(parameters, parent_condition), validation=True,
+        capability, adapter._new_model(parameters, parent_condition, knockout), validation=True,
     )
     selected = np.arange(len(training["true_log"]), dtype=np.int64)
-    train_features, train_targets = adapter._tensor_batch(training, selected)
+    train_features, train_targets = adapter._tensor_batch(
+        training, selected, active_towers=initialization.active_towers,
+    )
     train_batch = {**train_features, **train_targets}
     if parent_condition == "rf_distill":
         residual, available = adapter._teacher_targets(training)
@@ -1788,7 +2117,8 @@ def _rolling_fusion_result(**kwargs: Any) -> Mapping[str, Any]:
     )
     total_epochs = int(parameters["burn_in_epochs"]) + int(post_budget)
     initialization_pair = trainer.build_paired_initialization(
-        parameters, seed=seed, sample_count=len(training["true_log"]), total_epochs=total_epochs,
+        parameters, seed=seed, sample_count=len(training["true_log"]),
+        total_epochs=total_epochs, representation_knockout=knockout,
     )
     try:
         result = trainer.fit(
@@ -1808,7 +2138,9 @@ def _rolling_fusion_result(**kwargs: Any) -> Mapping[str, Any]:
     model = trainer.new_model(parameters, parent_condition, knockout)
     model.load_state_dict(state, strict=True)
     validation_indices = np.arange(len(validation["true_log"]), dtype=np.int64)
-    validation_features, validation_targets = adapter._tensor_batch(validation, validation_indices)
+    validation_features, validation_targets = adapter._tensor_batch(
+        validation, validation_indices, active_towers=initialization.active_towers,
+    )
     with torch.no_grad():
         predicted, _, _ = model(validation_features)
     matrix = np.zeros_like(capability.prediction.prediction_eligible, dtype=np.float64)
@@ -1841,15 +2173,17 @@ def _rolling_fusion_result(**kwargs: Any) -> Mapping[str, Any]:
         "tensor_dimensions": {str(name): list(value.shape) for name, value in state.items() if hasattr(value, "shape")},
         "checkpoint_schema": "methodology_v2_fusion_checkpoint_v1",
         "checkpoint_components": {
-            "tower_a": True, "tower_b": True, "tower_c": True,
-            "fusion_norm_a": True, "fusion_norm_b": True, "fusion_norm_c": True,
-            "gate": True, "tower_a_projection": True, "beta_logit": True,
-            "head": True, "auxiliary_head": True,
+            name: True for name in (
+                *model.active_towers,
+                *(f"fusion_norm_{family[-1]}" for family in model.active_towers),
+                *( ("gate",) if hasattr(model, "gate") else () ),
+                "tower_a_projection", "beta_logit", "head", "auxiliary_head",
+            )
         },
         "tensor_dtypes": {str(name): str(value.dtype) for name, value in state.items() if hasattr(value, "dtype")},
         "fit_cutoff_year": int(kwargs["train_cutoff_year"]),
         "fresh_fit": True,
-        "fresh_components": ["tower_a", "tower_b", "tower_c", "fusion"],
+        "fresh_components": [*model.active_towers, "fusion"],
         "event_log": event_log,
     }
     if prediction_artifact is None:
@@ -2051,4 +2385,6 @@ def run_repository_rolling(**kwargs: Any) -> Mapping[str, Any]:
         return _rolling_gm_large_result(**kwargs)
     if family == "random_forest":
         return _rolling_random_forest_result(**kwargs)
+    if family == "surge_logistic":
+        return _rolling_surge_logistic_result(**kwargs)
     return _rolling_family_result(**kwargs)

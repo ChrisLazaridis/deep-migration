@@ -3,7 +3,7 @@
   "protocol_version": "methodology_v2",
   "run_id": "oecd_temporal_migration",
   "data_root": "Code/Graph_data",
-  "output_root": "Results/oecd_temporal_migration",
+  "output_root": "Results/oecd_temporal_migration/gated",
   "required_data_files": [
     "bilateral_target_flows.npy",
     "bilateral_target_observed_mask.npy",
@@ -36,6 +36,7 @@
     "tower_c": 50,
     "fusion": 30,
     "random_forest": 100,
+    "surge_logistic": 5,
     "minakawa_ggae_gravity": 40,
     "minakawa_mlp_paper": 40,
     "minakawa_mlp_rich": 40
@@ -49,6 +50,7 @@
   "enabled_model_families": [
     "fusion",
     "random_forest",
+    "surge_logistic",
     "minakawa_ggae_gravity",
     "minakawa_mlp_paper",
     "minakawa_mlp_rich",

@@ -194,6 +194,10 @@ def test_fusion_protocol_validation_is_exact_and_ordinary_top_k_is_unchanged(tmp
 def test_deterministic_vectorized_fusion_study_starts_fresh_without_touching_prior_study(
     tmp_path: Path,
 ) -> None:
+    """Keep the old study and initialize a separate architecture-specific study."""
+    from Tuning.neural_presets import FUSION_ARCHITECTURE
+
+    # 1. Seed an earlier study where the architecture was implicit.
     config = _fusion_config(tmp_path)
     legacy_root = (
         config.output_root
@@ -209,10 +213,11 @@ def test_deterministic_vectorized_fusion_study_starts_fresh_without_touching_pri
     legacy_trial = legacy.ask()
     legacy.tell(legacy_trial, 1.0)
 
+    # 2. Compare the new study identity and verify that the old trial survives.
     study = _open_study(config, family="fusion", condition=None)
     root = _study_root(config, "fusion", None)
     assert root.name == (
-        "fusion_tower_a_gather_vectorized_v1_"
+        f"fusion_{FUSION_ARCHITECTURE}_tower_a_gather_vectorized_v1_"
         "torch_determinism_deterministic_v2"
     )
     assert study.study_name == _study_name(config, "fusion", None)

@@ -254,6 +254,27 @@ class GravityGatedNet(nn.Module):
         beta_max: float = 0.10,
         allow_detached_tower_a: bool = False,
     ):
+        """Build the selected active towers and their Fusion prediction heads.
+
+        Args:
+            factory_data: Feature shapes for towers A, B and C.
+            device: Device used by Tower A's graph encoder.
+            gate_layers: Hidden widths for the full-model B/C attention gate.
+            head_layers: Hidden widths for the shock and auxiliary heads.
+            head_dropout: Dropout probability in both prediction heads.
+            init_weight: Constant final-layer weight, with Xavier used at zero.
+            init_bias: Retained legacy argument for the public constructor.
+            variant: ``rolling`` or ``rf_distill`` training condition.
+            use_auxiliary_mse: Whether to construct the auxiliary log-flow head.
+            tower_initialization: Selected states for the active towers.
+            tower_bundle: Legacy bundle accepted by fixture builders.
+            representation_knockout: Tower B or C excluded from the model.
+            beta_max: Maximum norm-bounded Tower A residual contribution.
+            allow_detached_tower_a: Whether legacy validation rows may use cached A.
+
+        Raises:
+            ValueError: If tower initialization, variant, or knockout is invalid.
+        """
         super().__init__()
         self.variant = variant
         fusion_variant_spec(variant)
@@ -281,14 +302,20 @@ class GravityGatedNet(nn.Module):
             raise ValueError("Scientific Fusion requires explicit TowerInitialization.")
         from Training.tower_initialization import validate_tower_initialization
         validate_tower_initialization(tower_initialization)
+        self.active_towers = tuple(
+            family for family in ("tower_a", "tower_b", "tower_c")
+            if family != representation_knockout
+        )
+        if not set(self.active_towers) <= set(tower_initialization.active_towers):
+            raise ValueError("TowerInitialization lacks an active Fusion tower.")
 
-        # --- 1. LOAD EXPERTS ---
+        # 1. Load only modules whose outputs belong to this model.
         dim_a_in = factory_data['Tower_A'][0].x.shape[1]
         edge_dim_a = factory_data['Tower_A'][0].edge_attr.shape[1]
         tower_configs = tower_initialization.selected_configurations
-        config_a = dict(tower_configs.get("tower_a", {}))
-        config_b = dict(tower_configs.get("tower_b", {}))
-        config_c = dict(tower_configs.get("tower_c", {}))
+        config_a = dict(tower_configs["tower_a"])
+        config_b = dict(tower_configs["tower_b"]) if "tower_b" in self.active_towers else None
+        config_c = dict(tower_configs["tower_c"]) if "tower_c" in self.active_towers else None
         required = {
             "tower_a": {
                 "hidden_dim", "output_dim", "gat_heads", "layers", "dropout",
@@ -302,11 +329,13 @@ class GravityGatedNet(nn.Module):
                 "hidden_dim", "sequence_length", "dropout",
             },
         }
-        configs = {
-            "tower_a": config_a, "tower_b": config_b, "tower_c": config_c,
-        }
-        for family, names in required.items():
-            missing = names - set(configs[family])
+        configs = {"tower_a": config_a}
+        if config_b is not None:
+            configs["tower_b"] = config_b
+        if config_c is not None:
+            configs["tower_c"] = config_c
+        for family, config in configs.items():
+            missing = required[family] - set(config)
             if missing:
                 raise ValueError(
                     f"Explicit {family} configuration lacks {sorted(missing)}."
@@ -324,54 +353,63 @@ class GravityGatedNet(nn.Module):
         )
         self.tower_a.load_state_dict(tower_initialization.state_dicts["tower_a"], strict=True)
 
-        dims_b = factory_data['Tower_B']
-        b_econ = int(config_b["economic_hidden_dim"])
-        b_conf = int(config_b["conflict_hidden_dim"])
-        b_soc = int(config_b["social_hidden_dim"])
-        self.tower_b = NodeExpertNetwork(
-            dims_b['x_econ'].shape[2], dims_b['x_conf'].shape[2], dims_b['x_soc'].shape[2],
-            b_econ, b_conf, b_soc,
-            dropout=float(config_b["dropout"]),
-        )
-        self.tower_b.load_state_dict(tower_initialization.state_dicts["tower_b"], strict=True)
+        if config_b is not None:
+            dims_b = factory_data['Tower_B']
+            b_econ = int(config_b["economic_hidden_dim"])
+            b_conf = int(config_b["conflict_hidden_dim"])
+            b_soc = int(config_b["social_hidden_dim"])
+            self.tower_b = NodeExpertNetwork(
+                dims_b['x_econ'].shape[2], dims_b['x_conf'].shape[2], dims_b['x_soc'].shape[2],
+                b_econ, b_conf, b_soc,
+                dropout=float(config_b["dropout"]),
+            )
+            self.tower_b.load_state_dict(tower_initialization.state_dicts["tower_b"], strict=True)
 
-        c_static = int(factory_data["Tower_C"]["c_static"].shape[-1])
-        c_dynamic = int(factory_data["Tower_C"]["c_dynamic"].shape[-1])
-        c_hidden = int(config_c["hidden_dim"])
-        c_seq = int(config_c["sequence_length"])
-        self.tower_c = EdgeExpertNetwork(
-            c_static, c_dynamic, c_hidden, c_seq,
-            dropout=float(config_c["dropout"]),
-        )
-        self.tower_c.load_state_dict(tower_initialization.state_dicts["tower_c"], strict=True)
+        if config_c is not None:
+            c_static = int(factory_data["Tower_C"]["c_static"].shape[-1])
+            c_dynamic = int(factory_data["Tower_C"]["c_dynamic"].shape[-1])
+            c_hidden = int(config_c["hidden_dim"])
+            c_seq = int(config_c["sequence_length"])
+            self.tower_c = EdgeExpertNetwork(
+                c_static, c_dynamic, c_hidden, c_seq,
+                dropout=float(config_c["dropout"]),
+            )
+            self.tower_c.load_state_dict(tower_initialization.state_dicts["tower_c"], strict=True)
         self.tower_sequence_lengths = {
-            "tower_b": int(config_b["sequence_length"]),
-            "tower_c": c_seq,
+            family: int(configs[family]["sequence_length"])
+            for family in ("tower_b", "tower_c") if family in configs
         }
         self.tower_initialization_schema = tower_initialization.schema_version
 
-        # --- Dimensions ---
+        # 2. Size boundaries from the surviving representation set.
         dim_a_raw = a_out * 4
-        dim_b_raw = (b_econ + b_conf + b_soc) * 4
-        dim_c_raw = c_hidden
-        self.total_raw = dim_a_raw + dim_b_raw + dim_c_raw
-        self.bc_raw = dim_b_raw + dim_c_raw
+        self.tower_dims = {"tower_a": dim_a_raw}
+        if config_b is not None:
+            self.tower_dims["tower_b"] = (b_econ + b_conf + b_soc) * 4
+        if config_c is not None:
+            self.tower_dims["tower_c"] = c_hidden
+        self.total_raw = sum(self.tower_dims.values())
+        self.bc_raw = sum(
+            self.tower_dims[family]
+            for family in ("tower_b", "tower_c") if family in self.tower_dims
+        )
 
-        # Fusion boundaries are intentionally separate from pretraining norms.
+        # 3. Normalize only representations that exist in this fit.
         self.fusion_norm_a = nn.LayerNorm(dim_a_raw, elementwise_affine=True)
-        self.fusion_norm_b = nn.LayerNorm(dim_b_raw, elementwise_affine=True)
-        self.fusion_norm_c = nn.LayerNorm(dim_c_raw, elementwise_affine=True)
+        if config_b is not None:
+            self.fusion_norm_b = nn.LayerNorm(self.tower_dims["tower_b"], elementwise_affine=True)
+        if config_c is not None:
+            self.fusion_norm_c = nn.LayerNorm(self.tower_dims["tower_c"], elementwise_affine=True)
 
-        # --- 2. B+C BACKBONE ---
-        # Tower A is excluded from both the gate and the backbone.  B/C retain
-        # the prior gated-concatenation mechanism at their representation boundary.
-        gate_modules = [nn.BatchNorm1d(self.bc_raw)]
-        curr_dim = self.bc_raw
-        for h_dim in gate_layers:
-            gate_modules.extend([nn.Linear(curr_dim, h_dim), nn.ReLU()])
-            curr_dim = h_dim
-        gate_modules.append(nn.Linear(curr_dim, 2))
-        self.gate = nn.Sequential(*gate_modules)
+        # 4. A single B/C survivor needs no attention module.
+        if "tower_b" in self.tower_dims and "tower_c" in self.tower_dims:
+            gate_modules = [nn.BatchNorm1d(self.bc_raw)]
+            curr_dim = self.bc_raw
+            for h_dim in gate_layers:
+                gate_modules.extend([nn.Linear(curr_dim, h_dim), nn.ReLU()])
+                curr_dim = h_dim
+            gate_modules.append(nn.Linear(curr_dim, 2))
+            self.gate = nn.Sequential(*gate_modules)
 
         # A can alter only this norm-bounded correction.  A bias would create a
         # hidden path through an A knockout, so the declared projection is bias-free.
@@ -381,7 +419,7 @@ class GravityGatedNet(nn.Module):
         self.set_beta_max(beta_max)
         self.residual_eps = 1e-12
 
-        # --- 3. FUSION HEAD (Optimized Funnel) ---
+        # 5. Keep Tower A's bounded residual and size both heads dynamically.
         # Keep four slots to preserve locked checkpoint geometry. Both active
         # conditions supply their deterministic rolling reference as
         # [Mean, 0, Mean, Mean], keeping checkpoint shapes compatible while
@@ -430,8 +468,37 @@ class GravityGatedNet(nn.Module):
                 nn.init.constant_(self.auxiliary_head[-1].weight, init_weight)
             nn.init.normal_(self.auxiliary_head[-1].bias, mean=0.0, std=0.1)
 
+    @property
+    def fusion_state_components(self) -> tuple[str, ...]:
+        """Return the model's present modules and scalar state components."""
+        names = [
+            *self.active_towers,
+            *(f"fusion_norm_{family[-1]}" for family in self.active_towers),
+        ]
+        if hasattr(self, "gate"):
+            names.append("gate")
+        names.extend(("tower_a_projection", "beta_logit", "head"))
+        if self.use_auxiliary_mse:
+            names.append("auxiliary_head")
+        return tuple(names)
+
     def _tower_representations(self, batch_data):
-        """Return Tower pair/edge representations before Fusion boundaries."""
+        """Return one raw representation per active Tower A/B/C module.
+
+        Args:
+            batch_data: Live graph, node-history and edge-history inputs. Pair
+                indices have shape [batch_size], and feature values retain
+                their model-specific trailing dimensions.
+
+        Returns:
+            Mapping from each active tower name to its tensor, [batch_size,
+            tower_width], float32 on the model device.
+
+        Raises:
+            ValueError: If required live Tower A graph inputs are missing.
+        """
+        # 1. Encode source/destination graph nodes once per required snapshot.
+        representations: dict[str, torch.Tensor] = {}
         if {
             "tower_a_snapshots", "tower_a_snapshot_index",
             "tower_a_source_index", "tower_a_destination_index",
@@ -442,7 +509,7 @@ class GravityGatedNet(nn.Module):
             snapshots = batch_data["tower_a_snapshots"]
             snapshot_ids = torch.as_tensor(
                 batch_data["tower_a_snapshot_index"], dtype=torch.long,
-            )
+            )  # [batch_size]
             if snapshot_ids.ndim != 1:
                 raise ValueError("tower_a_snapshot_index must be one-dimensional.")
             required_snapshot_ids = torch.unique(
@@ -481,7 +548,7 @@ class GravityGatedNet(nn.Module):
                 torch.zeros(1, dtype=torch.long, device=gather_device),
                 torch.cumsum(embedding_rows[:-1], dim=0),
             ])
-            flattened_embeddings = torch.cat(embeddings, dim=0)
+            flattened_embeddings = torch.cat(embeddings, dim=0)  # [sum_nodes, tower_a_width]
             slot_by_snapshot = torch.full(
                 (len(snapshots),), -1, dtype=torch.long, device=gather_device,
             )
@@ -493,8 +560,8 @@ class GravityGatedNet(nn.Module):
             row_offsets = offsets.index_select(
                 0, slot_by_snapshot.index_select(0, snapshot_ids),
             )
-            za_s = flattened_embeddings.index_select(0, row_offsets + source_indices)
-            za_d = flattened_embeddings.index_select(0, row_offsets + destination_indices)
+            za_s = flattened_embeddings.index_select(0, row_offsets + source_indices)  # [batch_size, tower_a_width]
+            za_d = flattened_embeddings.index_select(0, row_offsets + destination_indices)  # [batch_size, tower_a_width]
         elif {
             "tower_a_x", "tower_a_edge_index", "tower_a_edge_attr",
             "tower_a_source_index", "tower_a_destination_index",
@@ -515,14 +582,21 @@ class GravityGatedNet(nn.Module):
                 "Fusion requires live Tower-A graph inputs; detached z_a caches "
                 "cannot be scored as the fitted model."
             )
-        raw_a = torch.cat([za_s, za_d, za_d - za_s, za_d * za_s], dim=1)
+        representations["tower_a"] = torch.cat(
+            [za_s, za_d, za_d - za_s, za_d * za_s], dim=1,
+        )  # [batch_size, 4 * tower_a_width]
 
-        _, hb_s = self.tower_b(batch_data['be_src'], batch_data['bc_src'], batch_data['bs_src'])
-        _, hb_d = self.tower_b(batch_data['be_dst'], batch_data['bc_dst'], batch_data['bs_dst'])
-        raw_b = torch.cat([hb_s, hb_d, hb_d - hb_s, hb_d * hb_s], dim=1)
-
-        _, _, h_c = self.tower_c(batch_data['c_stat'], batch_data['c_dyn'])
-        return raw_a, raw_b, h_c
+        # 2. Run only the B/C experts retained by the knockout contract.
+        if "tower_b" in self.active_towers:
+            _, hb_s = self.tower_b(batch_data['be_src'], batch_data['bc_src'], batch_data['bs_src'])
+            _, hb_d = self.tower_b(batch_data['be_dst'], batch_data['bc_dst'], batch_data['bs_dst'])
+            representations["tower_b"] = torch.cat(
+                [hb_s, hb_d, hb_d - hb_s, hb_d * hb_s], dim=1,
+            )  # [batch_size, 4 * node_expert_width]
+        if "tower_c" in self.active_towers:
+            _, _, h_c = self.tower_c(batch_data['c_stat'], batch_data['c_dyn'])
+            representations["tower_c"] = h_c  # [batch_size, tower_c_width]
+        return representations
 
     def set_beta_max(self, value: float) -> None:
         value = float(value)
@@ -531,11 +605,11 @@ class GravityGatedNet(nn.Module):
         self.beta_max = value
 
     def representation_knockout_contract(self) -> dict[str, object]:
-        """Return static knockout placement metadata without materializing tensors."""
+        """Return the active Tower set and structural knockout contract."""
         return {
             "component": self.representation_knockout,
-            "applied_at": "post_fusion_layernorm_before_first_fusion_use",
-            "applied_immediately_before_gate": True,
+            "active_towers": list(self.active_towers),
+            "removed_from_model": self.representation_knockout is not None,
         }
 
     def _residual_diagnostic_tensors(self) -> dict[str, torch.Tensor]:
@@ -574,60 +648,67 @@ class GravityGatedNet(nn.Module):
 
     @property
     def last_representation_knockout_diagnostics(self) -> dict[str, object] | None:
+        """Describe active output shapes and confirm the disabled tower is absent."""
         record = self._last_representation_knockout_diagnostic_tensors
         if not isinstance(record, Mapping):
             return None
         before = record["before"]
         after = record["after"]
-        knockout_index = record["knockout_index"]
-        zero_flags = [torch.count_nonzero(value).eq(0) for value in after]
-        equality_flags = [
-            torch.ones((), dtype=torch.bool, device=after[index].device)
-            if knockout_index is not None and index == knockout_index
-            else torch.eq(before[index], after[index]).all()
-            for index in range(3)
-        ]
-        flags = torch.stack([*zero_flags, *equality_flags]).detach().cpu().tolist()
         return {
             **self.representation_knockout_contract(),
-            "shapes_before": [tuple(value.shape) for value in before],
-            "shapes_after": [tuple(value.shape) for value in after],
-            "zero_counts_after": [bool(value) for value in flags[:3]],
-            "unrelated_representations_byte_equal": [
-                bool(value) for value in flags[3:]
-            ],
+            "shapes_before": {name: tuple(value.shape) for name, value in before.items()},
+            "shapes_after": {name: tuple(value.shape) for name, value in after.items()},
+            "inactive_tower_has_representation": self.representation_knockout in after,
         }
 
     def _fusion_components(self, batch_data, tower_scales=None):
-        """Construct B+C backbone and the only Tower-A contribution.
+        """Construct active B/C fusion and the bounded Tower A residual.
 
-        ``delta_A`` is norm bounded per corridor regardless of the projection
-        norm: its direction is normalized before the beta-scaled correction.
+        Args:
+            batch_data: Live inputs consumed by the active towers.
+            tower_scales: Optional scales in A/B/C order for active outputs.
+
+        Returns:
+            Fusion tensors including the fused representation [batch_size,
+            active_backbone_width], optional gate weights [batch_size, 2],
+            and residual diagnostics.
+
+        Raises:
+            ValueError: If an optional scale inventory is malformed.
+            AssertionError: If the Tower A contribution exceeds beta_max.
         """
-        raw_a, raw_b, raw_c = self._tower_representations(batch_data)
-        a = self.fusion_norm_a(raw_a)
-        b = self.fusion_norm_b(raw_b)
-        c = self.fusion_norm_c(raw_c)
-        before = (a, b, c)
-        knockout_index = {"tower_b": 1, "tower_c": 2}.get(
-            self.representation_knockout
-        )
-        if knockout_index == 1:
-            b = torch.zeros_like(b)
-        elif knockout_index == 2:
-            c = torch.zeros_like(c)
+        # 1. Normalize the active outputs without materializing an ablated tower.
+        raw = self._tower_representations(batch_data)
+        representations = {
+            family: getattr(self, f"fusion_norm_{family[-1]}")(value)
+            for family, value in raw.items()
+        }
+        before = dict(representations)
         if tower_scales is not None:
-            if len(tower_scales) != 3:
-                raise ValueError("tower_scales must contain three values.")
-            a, b, c = (
-                a * float(tower_scales[0]),
-                b * float(tower_scales[1]),
-                c * float(tower_scales[2]),
-            )
-        bc_info = torch.cat([b, c], dim=1)
-        logits = self.gate(bc_info)
-        weights = F.softmax(logits, dim=1)
-        h_bc = torch.cat([b * weights[:, 0:1], c * weights[:, 1:2]], dim=1)
+            if len(tower_scales) != len(self.active_towers):
+                raise ValueError("tower_scales must match the active tower inventory.")
+            representations = {
+                family: value * float(tower_scales[index])
+                for index, (family, value) in enumerate(representations.items())
+            }
+
+        # 2. Gate two available experts or pass the sole expert through directly.
+        backbone = [
+            representations[family]
+            for family in ("tower_b", "tower_c") if family in representations
+        ]
+        weights = None
+        if hasattr(self, "gate"):
+            bc_info = torch.cat(backbone, dim=1)  # [batch_size, tower_b_width + tower_c_width]
+            logits = self.gate(bc_info)  # [batch_size, 2]
+            weights = F.softmax(logits, dim=1)  # [batch_size, 2]
+            h_bc = torch.cat(
+                [backbone[index] * weights[:, index:index + 1] for index in range(2)],
+                dim=1,
+            )  # [batch_size, tower_b_width + tower_c_width]
+        else:
+            h_bc = backbone[0]  # [batch_size, active_backbone_width]
+        a = representations["tower_a"]  # [batch_size, tower_a_width]
         u_a = self.tower_a_projection(a)
         u_direction = u_a / (torch.linalg.vector_norm(u_a, dim=1, keepdim=True) + self.residual_eps)
         beta = self.beta_max * torch.tanh(self.beta_logit)
@@ -639,18 +720,17 @@ class GravityGatedNet(nn.Module):
         tolerance = max(1e-6, self.beta_max * 1e-5)
         if torch.any(contribution_ratio > self.beta_max + tolerance):
             raise AssertionError("Tower-A residual contribution exceeded beta_max.")
-        after = (a, b, c)
+        after = dict(representations)
         self._last_representation_knockout_diagnostic_tensors = {
-            "before": tuple(value.detach() for value in before),
-            "after": tuple(value.detach() for value in after),
-            "knockout_index": knockout_index,
+            "before": {name: value.detach() for name, value in before.items()},
+            "after": {name: value.detach() for name, value in after.items()},
         }
         self._last_residual_diagnostic_tensors = {
             "beta": beta.detach(),
             "contribution_ratio": contribution_ratio.detach(),
         }
         return {
-            "boundary_representations": (a, b, c),
+            "boundary_representations": representations,
             "weights": weights,
             "h_bc": h_bc,
             "u_a": u_a,
@@ -661,10 +741,20 @@ class GravityGatedNet(nn.Module):
         }
 
     def forward_with_representations(self, batch_data, tower_scales=None):
-        """Run canonical B+C Fusion plus controlled residual Tower A."""
+        """Return predictions, optional gate weights and active representations.
+
+        Args:
+            batch_data: Batch fields consumed by the active towers.
+            tower_scales: Optional scales in active A/B/C order.
+
+        Returns:
+            Tuple containing residual prediction [batch_size, 1], optional
+            gate weights [batch_size, 2], optional auxiliary prediction
+            [batch_size, 1], and active representation mapping.
+        """
         components = self._fusion_components(batch_data, tower_scales=tower_scales)
         prob_feats = batch_data['prob_feats']
-        head_input = torch.cat([components["fused"], prob_feats], dim=1)
+        head_input = torch.cat([components["fused"], prob_feats], dim=1)  # [batch_size, active_backbone_width + 4]
         raw_shock = self.head(head_input)
         representations = components["boundary_representations"]
         if self.use_auxiliary_mse:
@@ -673,6 +763,7 @@ class GravityGatedNet(nn.Module):
         return raw_shock, components["weights"], representations
 
     def forward(self, batch_data):
+        """Return the main prediction and any optional gate/auxiliary outputs."""
         result = self.forward_with_representations(batch_data)
         if self.use_auxiliary_mse:
             raw_shock, weights, aux_pred, _ = result
@@ -681,11 +772,19 @@ class GravityGatedNet(nn.Module):
         return raw_shock, weights
 
     def get_attention_entropy(self, weights):
+        """Return mean entropy for a two-expert gate, or zero without a gate.
+
+        Args:
+            weights: Gate probabilities, [batch_size, 2], or None for a
+                structurally single-expert ablation.
+
+        Returns:
+            Scalar entropy tensor on the same device as the model.
         """
-        Calculates Entropy of the attention distribution.
-        Higher Entropy = More diverse attention (listening to all experts).
-        Lower Entropy = Collapsed attention (listening to only one).
-        """
+        if weights is None:
+            # Keep the no-gate entropy scalar attached to autograd; the
+            # structural ablation path still shares the trainer's loss loop.
+            return self.beta_logit * 0.0  # []
         # H(p) = -sum(p * log(p))
         entropy = -(weights * torch.log(weights + 1e-9)).sum(dim=1)
         return entropy.mean()

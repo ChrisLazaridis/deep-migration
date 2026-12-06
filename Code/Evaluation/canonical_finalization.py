@@ -24,7 +24,7 @@ from Evaluation.bootstrap import (
 )
 from Evaluation.aggregation import aggregate_seed_metrics
 from Evaluation.comparisons import build_unpaired_comparisons
-from Comparison.contracts import FINAL_SEEDS, OUTER_TEST_YEARS
+from Comparison.contracts import FINAL_SEEDS, OUTER_TEST_YEARS, SURGE_THRESHOLD
 
 
 PAIR_KEY_COLUMNS = ("target_year", "source_idx", "destination_idx")
@@ -439,13 +439,26 @@ def _seed_metric_frames(
     scientific_tables: Mapping[str, Mapping[str, Any]],
     model_metadata: Mapping[str, Mapping[str, Any]],
 ) -> list[pd.DataFrame]:
-    """Convert every canonical metric domain to mature long seed rows."""
+    """Attach seed and model metadata to each published metric domain.
+
+    Args:
+        scientific_tables: Published tables by model and metric domain.
+        model_metadata: Explicit family, condition, and seed metadata by model.
+
+    Returns:
+        Table frames ready for model-family and seed aggregation.
+
+    Raises:
+        ArtifactError: If a model lacks the required publication metadata.
+    """
+    # 1. Define the metric tables eligible for seed aggregation.
     frames: list[pd.DataFrame] = []
     table_specs = (
         ("bilateral", "bilateral", "bilateral"),
         ("world", "world", "world"),
         ("comparable_mass", "comparable_mass", "comparable_mass"),
     )
+    # 2. Attach the model identity and published outcome metadata to each table.
     for model_id, tables in scientific_tables.items():
         metadata = model_metadata.get(str(model_id))
         if not isinstance(metadata, Mapping):
@@ -488,7 +501,7 @@ def _seed_metric_frames(
             ),
             "Artifact_Kind": (
                 "deterministic_rule_spec" if role == "deterministic"
-                else "learned_checkpoint"
+                else str(metadata.get("artifact_kind", "learned_checkpoint"))
             ),
         }
         for table_name, domain, default_eval_set in table_specs:
@@ -723,6 +736,82 @@ def build_secondary_ensemble_ledgers(
     }
 
 
+def _surge_classification_results(
+    model_id: str,
+    ledger: pd.DataFrame,
+    condition_coverage: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Summarize direct surge decisions on the canonical observed-lag cohort.
+
+    Args:
+        model_id: Stable identity of the classifier.
+        ledger: The classifier's sealed, scored rows from all evaluated years.
+        condition_coverage: The run's declared per-model target-year coverage.
+
+    Returns:
+        Model summaries and the bilateral surge table for reporting.
+
+    Raises:
+        ArtifactError: If the ledger or declared coverage disagrees with the model contract.
+    """
+    from Tuning.surge_logistic import PROBABILITY_THRESHOLD, evaluate_surge_predictions
+
+    # 1. Validate classifier rows and the calendar without reconstructing flow.
+    required = {
+        *PAIR_KEY_COLUMNS, "corridor", "eligible", "prediction_kind",
+        "true_surge", "predicted_surge", "surge_probability",
+    }
+    missing = sorted(required - set(ledger))
+    if missing:
+        raise ArtifactError(f"{model_id}: scored classifier ledger lacks {missing}.")
+    if set(ledger["prediction_kind"]) != {"surge_probability"} or ledger.duplicated(list(PAIR_KEY_COLUMNS)).any():
+        raise ArtifactError(f"{model_id}: invalid classifier prediction kinds or duplicate observations.")
+    probability = ledger["surge_probability"].to_numpy(dtype=np.float64)  # [N]
+    if not ledger["predicted_surge"].isin([True, False]).all() or not np.array_equal(
+        ledger["predicted_surge"].to_numpy(dtype=bool), probability >= PROBABILITY_THRESHOLD,
+    ):
+        raise ArtifactError(f"{model_id}: saved surge decisions disagree with their probabilities.")
+    _validate_coverage_inventory(model_id, ledger, condition_coverage)
+    coverage = _coverage_summary(model_id, condition_coverage, ledger["target_year"])
+
+    # 2. Match the bilateral metric table's all-years and per-year semantics.
+    names = {
+        "surge_precision": "Surge_Precision",
+        "surge_recall": "Surge_Recall",
+        "surge_f1": "Surge_F1",
+        "surge_count_true": "Surge_Count_True",
+        "surge_count_predicted": "Surge_Count_Pred",
+    }
+    rows = []
+    per_year = []
+    global_metrics = None
+    partitions = [(int(year), frame) for year, frame in ledger.groupby("target_year", sort=True)]
+    if coverage["horizon_complete"]:
+        partitions.insert(0, ("All", ledger))
+    for year, frame in partitions:
+        summary = evaluate_surge_predictions(frame)
+        point = {name: summary[key] for key, name in names.items()}
+        rows.append({
+            "Eval_Set": "Global", "Aggregation": "All" if year == "All" else "Year",
+            "Year": year, "Model": model_id, "N": summary["eligible_observed_lag_count"],
+            "Surge_Threshold": SURGE_THRESHOLD, **point,
+        })
+        if year == "All":
+            global_metrics = point
+        else:
+            per_year.append({"target_year": year, **point})
+    return {
+        "global": global_metrics,
+        "global_status": coverage,
+        "per_year": per_year,
+        "per_corridor": [],
+        "destination_totals": [],
+        "row_count": len(ledger),
+        "corridor_count": int(ledger["corridor"].nunique()),
+        "condition_coverage": (condition_coverage or {}).get(model_id),
+    }, {"bilateral": rows}
+
+
 def finalize_evaluation(
     *,
     ledgers: Mapping[str, pd.DataFrame],
@@ -736,12 +825,40 @@ def finalize_evaluation(
     model_metadata: Mapping[str, Mapping[str, Any]] | None = None,
     require_full_domain_contract: bool = False,
 ) -> dict[str, Any]:
-    """Produce full scientific tables and paired vectorized comparisons."""
+    """Produce scientific tables and paired statistics from sealed rolling results.
+
+    Args:
+        ledgers: Scored rows indexed by explicit model identity.
+        surge_threshold: Log-change threshold for the surge event.
+        bootstrap_seed: Seed for the existing paired corridor bootstrap.
+        bootstrap_repetitions: Number of paired draws.
+        paired_model_pairs: Prespecified pairs of flow forecasts.
+        stats_n_jobs: Optional number of independent statistics workers.
+        condition_coverage: Planned and evaluated years by model identity.
+        divergence_inventory: Declared numerical divergence outcomes.
+        model_metadata: Explicit outcome, family, condition, and seed identities.
+        require_full_domain_contract: Require mass and world columns for flow ledgers.
+
+    Returns:
+        Publication tables, metric summaries, and comparison/coverage records.
+
+    Raises:
+        ArtifactError: If model ledgers or publication metadata are inconsistent.
+    """
+    # 1. Build each model's tables for the outcomes it predicts.
     if not ledgers:
         raise ArtifactError("Evaluation received no scored ledgers.")
     per_model: dict[str, Any] = {}
     scientific_tables: dict[str, Any] = {}
     for model_id, ledger in sorted(ledgers.items()):
+        model = (model_metadata or {}).get(model_id, {})
+        if model.get("prediction_kind") == "surge_probability":
+            if surge_threshold != SURGE_THRESHOLD:
+                raise ArtifactError("Classifier and flow surge metrics must use the same event threshold.")
+            per_model[model_id], scientific_tables[model_id] = _surge_classification_results(
+                model_id, ledger, condition_coverage,
+            )
+            continue
         value = _canonical_frame(ledger, context=str(model_id))
         _validate_coverage_inventory(str(model_id), value, condition_coverage)
         horizon_status = _coverage_summary(
@@ -891,6 +1008,7 @@ def finalize_evaluation(
             },
         }
 
+    # 2. Evaluate the predeclared paired flow comparisons.
     pair_jobs = []
     unavailable_pairs: list[dict[str, Any]] = []
     for left_id, right_id in paired_model_pairs:
@@ -942,6 +1060,7 @@ def finalize_evaluation(
     pair_results = [*unavailable_pairs]
     if pair_jobs:
         pair_results.extend(run_pairwise_statistics(pair_jobs, stats_n_jobs=stats_n_jobs))
+    # 3. Publish the compatible metrics through the shared seed/result tables.
     normalized_coverage = dict(condition_coverage or {
         model_id: {"status": "completed", "finite": True}
         for model_id in ledgers

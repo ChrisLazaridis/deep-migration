@@ -30,6 +30,8 @@ from Comparison.contracts import FINAL_SEEDS, KNOCKOUT_TOWERS, PARENT_FUSION_CON
 
 
 def test_canonical_oecd_roster_has_two_remaining_knockouts_per_condition():
+    """Keep both structural knockouts and one seed-invariant classifier per year."""
+    # 1. Count the Fusion conditions separately from the benchmark roster.
     config = json.loads(open("Code/configs/oecd_methodology.json", encoding="utf-8").read())
     target_years = tuple(config["outer_evaluation_years"])
     units = build_rolling_roster(
@@ -39,11 +41,12 @@ def test_canonical_oecd_roster_has_two_remaining_knockouts_per_condition():
     )
     fusion_parents = len(PARENT_FUSION_CONDITIONS) * len(FINAL_SEEDS)
     fusion_knockouts = fusion_parents * len(KNOCKOUT_TOWERS)
+    seed_invariant_comparisons = {"gm_large", "surge_logistic"}
     comparison_families = tuple(
         family for family in config["enabled_model_families"]
-        if family not in {"tower_fusion", "fusion", "gm_large", "deterministic_baselines"}
+        if family not in {"tower_fusion", "fusion", "deterministic_baselines", *seed_invariant_comparisons}
     )
-    comparison_units = len(comparison_families) * len(FINAL_SEEDS) + 1
+    comparison_units = len(comparison_families) * len(FINAL_SEEDS) + len(seed_invariant_comparisons)
     expected_per_year = (
         fusion_parents + fusion_knockouts + comparison_units
         + len(DETERMINISTIC_BASELINES)
@@ -51,10 +54,11 @@ def test_canonical_oecd_roster_has_two_remaining_knockouts_per_condition():
     assert len(units) == expected_per_year * len(target_years)
     counts = Counter(unit.target_year for unit in units)
     assert set(counts.values()) == {expected_per_year}
-    gm = [unit for unit in units if unit.model_family == "gm_large"]
-    assert len(gm) == 5
-    assert all(unit.seed is None and unit.role == "comparison" for unit in gm)
-    assert not any(unit.model_family == "gm_large" and unit.role == "deterministic" for unit in units)
+    # 2. Verify each deterministic benchmark is represented by one comparison unit.
+    for family in seed_invariant_comparisons:
+        family_units = [unit for unit in units if unit.model_family == family]
+        assert len(family_units) == len(target_years)
+        assert all(unit.seed is None and unit.role == "comparison" for unit in family_units)
     assert Counter(unit.role for unit in units if unit.target_year == target_years[0]) == Counter({
         "principal": fusion_parents,
         "knockout": fusion_knockouts,

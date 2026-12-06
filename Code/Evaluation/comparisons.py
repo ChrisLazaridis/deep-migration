@@ -13,6 +13,7 @@ from Scientific_Protocol.artifacts import ArtifactError, sha256_json
 from Scientific_Protocol.constants import BOOTSTRAP_REPLICATES, BOOTSTRAP_SEED
 
 from Comparison.contracts import FINAL_SEEDS, KNOCKOUT_TOWERS, SURGE_THRESHOLD
+from Comparison.registry import validate_structural_knockout_pair
 
 from .contracts import ModelDescriptor
 from .bootstrap import (
@@ -43,44 +44,44 @@ BOOTSTRAP_SD_DDOF = 1
 def _validate_pair(
     left: ModelDescriptor, right: ModelDescriptor
 ) -> str:
+    """Authorize pairing from recorded study lineage and a matching seed.
+
+    Args:
+        left: Principal Fusion model descriptor.
+        right: Other principal condition or its matched structural knockout.
+
+    Returns:
+        The lineage basis published for the paired comparison.
+
+    Raises:
+        ArtifactError: If the pair lacks the required seed or lineage evidence.
+    """
     if left.seed is None or right.seed is None or left.seed != right.seed:
         raise ArtifactError("Paired stochastic comparison requires matching real seeds.")
-    left_entry = left.entry
-    right_entry = right.entry
-    if not left.pairing_lineage_id or left.pairing_lineage_id != right.pairing_lineage_id:
-        raise ArtifactError("Paired comparison lacks a shared nonempty pairing lineage.")
-    if (
-        left.family == right.family == "fusion"
-        and {left.condition, right.condition} == {"rolling", "rf_distill"}
-    ):
-        basis = "plan2_shared_fusion_initialization"
-    elif (
-        left.family == right.family == "fusion"
-        and right_entry.get("parent_model_identity") == left.model_identity
-    ):
-        basis = "parent_vs_single_representation_knockout"
-    else:
+    if left.family != "fusion" or right.family != "fusion":
         raise ArtifactError(
             "Numeric seeds do not authorize pairing for these model identities."
         )
+
+    # 1. Check parent/knockout pairs against the structural registry contract.
+    if right.entry.get("parent_model_identity") == left.model_identity:
+        validate_structural_knockout_pair(left.entry, right.entry)
+        return "parent_vs_single_representation_knockout"
+    if {left.condition, right.condition} != {"rolling", "rf_distill"}:
+        raise ArtifactError("Numeric seeds do not authorize pairing for these model identities.")
+
+    # 2. Require the exact common student initialization for the two full fits.
+    if not left.pairing_lineage_id or left.pairing_lineage_id != right.pairing_lineage_id:
+        raise ArtifactError("Paired comparison lacks a shared nonempty pairing lineage.")
     for field in (
         "tower_bundle_hash",
         "initial_student_state_hash",
         "sampler_plan_hash",
         "randomness_plan_hash",
     ):
-        if not left_entry.get(field) or left_entry.get(field) != right_entry.get(field):
+        if not left.entry.get(field) or left.entry.get(field) != right.entry.get(field):
             raise ArtifactError(f"Paired comparison lineage differs in {field}.")
-    if basis == "parent_vs_single_representation_knockout":
-        for field in (
-            "selected_config_hash",
-            "final_epoch_budget",
-            "feature_hash",
-            "teacher_ledger_hash",
-        ):
-            if left_entry.get(field) != right_entry.get(field):
-                raise ArtifactError(f"Parent/knockout differs in {field}.")
-    return basis
+    return "plan2_shared_fusion_initialization"
 
 
 def _metric_frame(
