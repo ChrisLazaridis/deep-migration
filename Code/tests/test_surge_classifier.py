@@ -8,8 +8,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from Comparison.contracts import ModelIdentity, SURGE_PROBABILITY_THRESHOLD
+from Comparison.contracts import SURGE_PROBABILITY_THRESHOLD, comparison_identities
 from Evaluation.rolling import RollingEvaluationEngine, build_rolling_roster
+from Evaluation.run_rolling import _model_id, _unit_metadata
 from Evaluation.rolling_artifacts import (
     build_prediction_only_frame,
     prediction_matrix_from_frame,
@@ -201,8 +202,9 @@ def test_surge_roster_is_seed_invariant() -> None:
     assert [(unit.seed, unit.condition) for unit in units] == [
         (None, "final"), (None, "final"),
     ]
-    identity = ModelIdentity("surge_logistic", "final", None, True)
-    assert identity.key == "surge_logistic:final:seed_invariant"
+    assert {_model_id(unit) for unit in units} == {"surge_logistic:final:deterministic"}
+    assert all(_unit_metadata(unit)["seed_invariant"] for unit in units)
+    assert all(identity.family != "surge_logistic" for identity in comparison_identities())
 
 
 def test_bounded_surge_rolling_resume_keeps_prediction_before_reveal(

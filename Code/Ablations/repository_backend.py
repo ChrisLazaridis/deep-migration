@@ -48,6 +48,7 @@ from Comparison.registry import (
     knockout_entry_from_manifest,
     parent_entry_from_plan2,
     publish_final_registry,
+    structural_knockout_lineage,
     validate_final_comparison_registry,
     validate_stage_registry,
 )
@@ -513,17 +514,7 @@ class RepositoryKnockoutBackend:
             training_log_condition=condition,
         )
         parent_manifest = self._parent_manifest(parent, seed)
-        ablation_lineage = sha256_json(
-            {
-                "parent_pairing_lineage_id": parent_entry["pairing_lineage_id"],
-                "parent_model_identity": f"fusion:{parent}:{seed}",
-                "representation_knockout_component": tower,
-                "ablation_pairing_lineage_id": result.manifest["pairing_lineage_id"],
-                "initial_student_state_hash": result.manifest[
-                    "initial_student_state_hash"
-                ],
-            }
-        )
+        ablation_lineage = structural_knockout_lineage(parent_entry, result.manifest)
         payload = {
             **dict(result.manifest),
             "schema_version": "scientific_comparison_model_manifest_v1",

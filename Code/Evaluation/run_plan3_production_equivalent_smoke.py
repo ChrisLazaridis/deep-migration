@@ -162,6 +162,7 @@ FINAL_PARAMETERS = {
         "vicreg_similarity": 10.0,
         "vicreg_variance": 10.0,
         "vicreg_covariance": 1.0,
+        "gradient_clip_norm": 1.0,
     },
     "tower_b": {
         "economic_hidden_dim": 4,
@@ -172,6 +173,7 @@ FINAL_PARAMETERS = {
         "lr": 5e-5,
         "weight_decay": 1e-8,
         "batch_size": 2048,
+        "gradient_clip_norm": 1.0,
     },
     "tower_c": {
         "hidden_dim": 16,
@@ -967,6 +969,18 @@ def _evaluate_and_finalize(
 def run_production_equivalent_smoke(
     output_root: Path | str,
 ) -> dict[str, Any]:
+    """Exercise the bounded final and frozen evaluation artifact chain on CPU.
+
+    Args:
+        output_root: The empty destination for isolated fixture artifacts.
+
+    Returns:
+        The exercised model, artifact inventory, and validation results.
+
+    Raises:
+        ArtifactError: If fixture setup, training, or an artifact contract fails.
+    """
+    # 1. Prepare an isolated fixture and verify its production dependency coverage.
     root = Path(output_root).expanduser().resolve()
     if root.name in {"", ".", ".."}:
         raise ArtifactError("Fixture smoke output root must be a specific path.")
@@ -1106,6 +1120,7 @@ def run_production_equivalent_smoke(
         gm_manifest_path,
     )
 
+    # 2. Build the actual parent and structural knockout with their own learned states.
     final_features, _ = _build_final_features()
     tower_bundle_record, tower_bundle = _write_tower_bundle(
         plan2_layout=plan2_layout,
@@ -1227,10 +1242,13 @@ def run_production_equivalent_smoke(
         plan2_registry_payload,
     )
 
+    # 3. Publish and replay the fitted models with their exact artifact identities.
+    from Comparison.registry import structural_knockout_lineage
+
     entries = {}
     for identity, (manifest, manifest_path) in trained_manifests.items():
         family, condition, seed_label = identity.split(":")
-        seed = None if seed_label == "deterministic" else int(seed_label)
+        seed = None if seed_label in {"deterministic", "seed_invariant"} else int(seed_label)
         if family == "fusion" and condition == "rolling":
             checkpoint = parent_checkpoint
             owner = "plan2"
@@ -1240,7 +1258,7 @@ def run_production_equivalent_smoke(
             manifest_relative = manifest_path.relative_to(
                 plan2_layout.results_root
             ).as_posix()
-            pairing = initialization["pairing_lineage_id"]
+            pairing = manifest["pairing_lineage_id"]
             parent_identity = None
             knockout_component = None
             feature_hash = final_features.feature_hash
@@ -1253,7 +1271,7 @@ def run_production_equivalent_smoke(
             manifest_relative = manifest_path.relative_to(
                 comparison_layout.results_root
             ).as_posix()
-            pairing = initialization["pairing_lineage_id"]
+            pairing = manifest["pairing_lineage_id"]
             parent_identity = "fusion:rolling:101"
             knockout_component = "tower_b"
             feature_hash = final_features.feature_hash
@@ -1291,9 +1309,7 @@ def run_production_equivalent_smoke(
             entries[identity].update(
                 {
                     "tower_bundle_hash": initialization["tower_bundle_hash"],
-                    "initial_student_state_hash": initialization[
-                        "initial_student_state_hash"
-                    ],
+                    "initial_student_state_hash": manifest["initial_student_state_hash"],
                     "sampler_plan_hash": initialization["sampler_plan_hash"],
                     "randomness_plan_hash": initialization[
                         "randomness_plan_hash"
@@ -1302,6 +1318,15 @@ def run_production_equivalent_smoke(
                     "teacher_ledger_hash": None,
                 }
             )
+        if knockout_component is not None:
+            parent_entry = entries[parent_identity]
+            entry = entries[identity]
+            entry.update({
+                "representation_knockout_semantics": manifest["representation_knockout_semantics"],
+                "active_towers": list(manifest["active_towers"]),
+                "parent_pairing_lineage_id": parent_entry["pairing_lineage_id"],
+            })
+            entry["ablation_pairing_lineage_id"] = structural_knockout_lineage(parent_entry, entry)
     comparison_registry_payload = {
         "schema_version": "scientific_plan3_fixture_comparison_registry_v1",
         "comparison_run_id": comparison_layout.comparison_run_id,

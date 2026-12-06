@@ -260,81 +260,63 @@ class FrozenFeatureProvider:
         state_before: np.ndarray,
         device: torch.device,
     ) -> tuple[dict[str, torch.Tensor], np.ndarray]:
+        """Materialize inference inputs for the frozen model's active towers.
+
+        Args:
+            model: Frozen full or structurally ablated Fusion model.
+            target_index: Position of the prediction year in the causal calendar.
+            source_indices: Source node indices [rows], integer.
+            destination_indices: Destination node indices [rows], integer.
+            state_before: Available flow history [years, nodes, nodes], float64.
+            device: Device for all materialized float32 model inputs.
+
+        Returns:
+            Active model inputs and their rolling log reference [rows], float32.
+
+        Raises:
+            ArtifactError: If the forecast lacks the active model's history depth.
+        """
+        # 1. Encode Tower A and the rolling reference using cutoff-safe data.
         target = int(target_index)
-        b_sequence = int(model.tower_sequence_lengths["tower_b"])
-        c_sequence = int(model.tower_sequence_lengths["tower_c"])
-        if target < max(5, b_sequence, c_sequence):
+        sequences = model.tower_sequence_lengths
+        if target < max((5, *sequences.values())):
             raise ArtifactError("Fusion prediction lacks selected history depth.")
         snapshot = self.tower_a_snapshot(
-            state_flow=state_before, target_index=target
+            state_flow=state_before, target_index=target,
         ).to(device)
         model.tower_a.eval()
         with torch.no_grad():
             embeddings = model.tower_a(
-                snapshot.x, snapshot.edge_index, snapshot.edge_attr
-            )
-        source = np.asarray(source_indices, dtype=np.int64)
-        destination = np.asarray(destination_indices, dtype=np.int64)
-        dynamic = self.tower_c_dynamic(state_before)
-        reference = rolling_log_reference_from_state(state_before, target)
-        reference_values = reference[source, destination].astype(np.float32)
+                snapshot.x, snapshot.edge_index, snapshot.edge_attr,
+            )  # [nodes, tower_a_embedding]
+        source = np.asarray(source_indices, dtype=np.int64)  # [rows]
+        destination = np.asarray(destination_indices, dtype=np.int64)  # [rows]
+        reference = rolling_log_reference_from_state(state_before, target)  # [nodes, nodes]
+        reference_values = reference[source, destination].astype(np.float32)  # [rows]
         _, probabilities = fusion_reference_and_prob_features(
-            model.variant,
-            rolling_reference_log=torch.as_tensor(reference_values),
-        )
+            model.variant, rolling_reference_log=torch.as_tensor(reference_values),
+        )  # [rows, 4]
         values = {
-            "z_a_src": embeddings[source],
-            "z_a_dst": embeddings[destination],
-            "be_src": torch.as_tensor(
-                self.tower_b["x_econ"][source, target - b_sequence : target],
-                dtype=torch.float32,
-                device=device,
-            ),
-            "bc_src": torch.as_tensor(
-                self.tower_b["x_conf"][source, target - b_sequence : target],
-                dtype=torch.float32,
-                device=device,
-            ),
-            "bs_src": torch.as_tensor(
-                self.tower_b["x_soc"][source, target - b_sequence : target],
-                dtype=torch.float32,
-                device=device,
-            ),
-            "be_dst": torch.as_tensor(
-                self.tower_b["x_econ"][
-                    destination, target - b_sequence : target
-                ],
-                dtype=torch.float32,
-                device=device,
-            ),
-            "bc_dst": torch.as_tensor(
-                self.tower_b["x_conf"][
-                    destination, target - b_sequence : target
-                ],
-                dtype=torch.float32,
-                device=device,
-            ),
-            "bs_dst": torch.as_tensor(
-                self.tower_b["x_soc"][
-                    destination, target - b_sequence : target
-                ],
-                dtype=torch.float32,
-                device=device,
-            ),
-            "c_stat": torch.as_tensor(
-                self.tower_c_static[source, destination],
-                dtype=torch.float32,
-                device=device,
-            ),
-            "c_dyn": torch.as_tensor(
-                dynamic[
-                    source,
-                    destination,
-                    target - c_sequence : target,
-                ],
-                dtype=torch.float32,
-                device=device,
-            ),
-            "prob_feats": probabilities.to(device),
+            "z_a_src": embeddings[source],  # [rows, tower_a_embedding]
+            "z_a_dst": embeddings[destination],  # [rows, tower_a_embedding]
+            "prob_feats": probabilities.to(device),  # [rows, 4]
         }
-        return values, reference_values
+
+        # 2. Materialize only B/C windows consumed by the fitted topology.
+        if "tower_b" in sequences:
+            window = slice(target - int(sequences["tower_b"]), target)
+            for side, indices in (("src", source), ("dst", destination)):
+                for name, feature in (("be", "x_econ"), ("bc", "x_conf"), ("bs", "x_soc")):
+                    values[f"{name}_{side}"] = torch.as_tensor(
+                        self.tower_b[feature][indices, window], dtype=torch.float32, device=device,
+                    )  # [rows, tower_b_sequence, features]
+        if "tower_c" in sequences:
+            window = slice(target - int(sequences["tower_c"]), target)
+            dynamic = self.tower_c_dynamic(state_before)  # [nodes, nodes, years, features]
+            values["c_stat"] = torch.as_tensor(
+                self.tower_c_static[source, destination], dtype=torch.float32, device=device,
+            )  # [rows, static_features]
+            values["c_dyn"] = torch.as_tensor(
+                dynamic[source, destination, window], dtype=torch.float32, device=device,
+            )  # [rows, tower_c_sequence, dynamic_features]
+        return values, reference_values  # [rows] reference values
