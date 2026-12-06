@@ -4,13 +4,14 @@ set -Eeuo pipefail
 
 SCRIPT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd -- "$SCRIPT_ROOT/../../.." && pwd)"
-TEST_BASE="${TMP_ROOT:-${OECD_MIGRATION_TMP_ROOT:-${TMPDIR:-$PROJECT_ROOT/.runtime/oecd_temporal_migration}}}"
+TEST_BASE="$PROJECT_ROOT/.runtime/oecd_temporal_migration/tests"
 mkdir -p "$TEST_BASE"
 TEST_ROOT="$(mktemp -d "$TEST_BASE/evaluation_driver.XXXXXX")"
 trap 'rm -rf -- "$TEST_ROOT"' EXIT
 
 export PROJECT_ROOT
 export TMP_ROOT="$TEST_ROOT/runtime"
+export DGX_ENV_FILE="$TEST_ROOT/no-dgx-policy"
 export CONFIG="$TMP_ROOT/config.json"
 export DATA_ROOT="$TMP_ROOT/data"
 export OUTPUT_ROOT="$TMP_ROOT/output"

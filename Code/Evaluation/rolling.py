@@ -57,8 +57,16 @@ class RollingUnit:
 
     @property
     def trainable_components(self) -> tuple[str, ...]:
+        """Return the modules physically constructed and fitted for this unit."""
         if self.is_fusion:
-            return ("tower_a", "tower_b", "tower_c", "fusion")
+            excluded = (
+                self.condition.split("_knockout_", 1)[1]
+                if self.condition and "_knockout_" in self.condition else None
+            )
+            return tuple(
+                family for family in ("tower_a", "tower_b", "tower_c")
+                if family != excluded
+            ) + ("fusion",)
         if self.model_family in DETERMINISTIC_BASELINES:
             return ()
         return (self.model_family,)
@@ -77,6 +85,7 @@ class RollingFitRequest:
     cutoff_payload: Mapping[str, Any] | None = None
 
     def validate(self) -> None:
+        """Validate time boundaries and active-module inventory."""
         if not self.training_years:
             raise ArtifactError("A rolling fit has no historical training years.")
         if max(self.training_years) > self.unit.training_cutoff:
@@ -87,10 +96,8 @@ class RollingFitRequest:
             raise ArtifactError("Rolling fit history must be explicitly observed for every training year.")
         if self.previous_outer_checkpoint is not None:
             raise ArtifactError("Rolling fits may not initialize from a prior outer checkpoint.")
-        if self.unit.is_fusion and self.trainable_components != (
-            "tower_a", "tower_b", "tower_c", "fusion",
-        ):
-            raise ArtifactError("Fusion rolling fit must retrain all towers and Fusion.")
+        if self.unit.is_fusion and self.trainable_components != self.unit.trainable_components:
+            raise ArtifactError("Fusion rolling active modules differ from its knockout condition.")
 
 
 def build_rolling_roster(
@@ -100,7 +107,17 @@ def build_rolling_roster(
     final_seeds: Iterable[int],
     include_knockouts: bool = True,
 ) -> tuple[RollingUnit, ...]:
-    """Derive model-year work units from configuration, never a literal count."""
+    """Derive model-year work units, treating logistic surge as seed invariant.
+
+    Args:
+        enabled_model_families: Configured family names.
+        target_years: Sorted outer target years.
+        final_seeds: Seed inventory for stochastic models.
+        include_knockouts: Whether to include configured Fusion ablations.
+
+    Returns:
+        One seed-invariant surge classifier and configured units per target year.
+    """
     families = tuple(str(name) for name in enabled_model_families)
     years = tuple(int(year) for year in target_years)
     seeds = tuple(int(seed) for seed in final_seeds)
@@ -130,6 +147,8 @@ def build_rolling_roster(
                 )
             elif family == "gm_large":
                 units.append(RollingUnit(family, None, None, year, "comparison"))
+            elif family == "surge_logistic":
+                units.append(RollingUnit(family, "final", None, year, "comparison"))
             else:
                 units.extend(
                     RollingUnit(family, None, seed, year, "comparison")
@@ -262,10 +281,7 @@ def fit_canonical_fusion_request(
         },
         "checkpoint_schema": "methodology_v2_fusion_checkpoint_v1",
         "checkpoint_components": {
-            "tower_a": True, "tower_b": True, "tower_c": True,
-            "fusion_norm_a": True, "fusion_norm_b": True, "fusion_norm_c": True,
-            "gate": True, "tower_a_projection": True, "beta_logit": True,
-            "head": True, "auxiliary_head": True,
+            name: True for name in result.model.fusion_state_components
         },
         "tensor_dtypes": {
             name: str(value.dtype)
@@ -394,11 +410,15 @@ class RollingEvaluationEngine:
 
     @classmethod
     def _request_gates(cls, request: RollingFitRequest) -> tuple[Any, ...]:
+        """Return truth gates from exactly the providers needed by this fit."""
         payload = request.cutoff_payload
         if not isinstance(payload, Mapping):
             raise ArtifactError("Rolling request lacks provider payloads.")
         if request.unit.is_fusion:
-            required = {"fusion", "tower_a", "tower_b", "tower_c", "random_forest"}
+            required = {
+                "fusion", "random_forest",
+                *(family for family in request.unit.trainable_components if family != "fusion"),
+            }
             if set(payload) != required:
                 raise ArtifactError(
                     "Fusion request lacks exactly its required family provider payloads."
@@ -559,6 +579,21 @@ class RollingEvaluationEngine:
         self, unit: RollingUnit, request: RollingFitRequest,
         result: Mapping[str, Any],
     ) -> dict[str, Any]:
+        """Seal and validate the target-year prediction before opening truth.
+
+        Args:
+            unit: Model-year unit that owns the prediction path.
+            request: Fit inputs and the sealed prediction capability.
+            result: Returned prediction or path to an already materialized artifact.
+
+        Returns:
+            Durable artifact path, identity, and prediction schema information.
+
+        Raises:
+            ArtifactError: If the artifact is missing or fails the unit contract.
+            NumericalDivergence: If a flow forecast cannot be represented safely.
+        """
+        # 1. Validate direct flow forecasts before materializing their artifacts.
         from .rolling_artifacts import (
             build_prediction_only_frame, prediction_matrix_from_frame,
             read_prediction_only_frame, write_prediction_only_frame,
@@ -584,6 +619,7 @@ class RollingEvaluationEngine:
                             report.to_dict(),
                         )
 
+            # 2. Materialize or verify the unit-owned prediction artifact.
             expected_path = self._prediction_only_path(unit).resolve()
             artifact_value = result.get("prediction_artifact_path", result.get("prediction_only_path"))
             if artifact_value is None and result.get("prediction") is not None:
@@ -614,7 +650,7 @@ class RollingEvaluationEngine:
                     expected=self._prediction_expected(unit, request),
                 )
                 digest = str(expected_digest) if expected_digest else sha256_file(artifact_path)
-            # Re-read artifacts written by a runner so all commit metadata is
+            # 3. Re-read the sealed bytes so all commit metadata is
             # based on bytes actually durable on disk.
             frame = read_prediction_only_frame(
                 artifact_path, expected_sha256=digest,
@@ -625,6 +661,7 @@ class RollingEvaluationEngine:
                 "prediction_artifact_path": str(artifact_path),
                 "prediction_artifact_sha256": str(digest),
                 "prediction_artifact_schema": str(frame["schema_version"].iloc[0]),
+                "prediction_kind": str(frame["prediction_kind"].iloc[0]),
                 "prediction_artifact_columns": [str(value) for value in frame.columns],
                 "prediction_artifact_row_count": int(len(frame)),
             }
@@ -1142,6 +1179,7 @@ class RollingEvaluationEngine:
         return request
 
     def _request_with_provider_payload(self, unit: RollingUnit) -> RollingFitRequest:
+        """Bind only active tower and shared Fusion source payloads to a request."""
         request = self._request(unit)
         if self.provider is None:
             return request
@@ -1152,7 +1190,11 @@ class RollingEvaluationEngine:
                     train_cutoff_year=unit.training_cutoff,
                     validation_year=unit.target_year, phase="rolling",
                 )
-                for family in ("fusion", "tower_a", "tower_b", "tower_c", "random_forest")
+                for family in (
+                    "fusion",
+                    *(name for name in unit.trainable_components if name != "fusion"),
+                    "random_forest",
+                )
             }
         else:
             cutoff_payload = validate_provider_payload(
@@ -1173,6 +1215,7 @@ class RollingEvaluationEngine:
         fit_unit: FitUnit,
         evaluate_unit: EvaluateUnit,
     ) -> list[dict[str, Any]]:
+        """Run each target unit using payloads for its active Tower set."""
         results: list[dict[str, Any]] = []
         for unit in units:
             request = self._request(unit)
@@ -1180,7 +1223,11 @@ class RollingEvaluationEngine:
                 provider_family = "deterministic_baselines" if unit.model_family in DETERMINISTIC_BASELINES else unit.model_family
                 if unit.is_fusion:
                     family_payloads = {}
-                    for family in ("fusion", "tower_a", "tower_b", "tower_c", "random_forest"):
+                    for family in (
+                        "fusion",
+                        *(name for name in unit.trainable_components if name != "fusion"),
+                        "random_forest",
+                    ):
                         family_payloads[family] = validate_provider_payload(
                             self.provider, family=family,
                             train_cutoff_year=unit.training_cutoff,

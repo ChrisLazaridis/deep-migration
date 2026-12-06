@@ -611,6 +611,16 @@ class OECDCutoffProvider:
             "validation_pairs": self._array(features.rf_validation_pairs),
             "feature_names": ("lag_log1p_flow",),
         }
+        surge_logistic = {
+            **shared,
+            "status": "ready",
+            "train_x": random_forest["train_x"],
+            "train_y": random_forest["train_y"],
+            "train_years": random_forest["train_years"],
+            "validation_x": random_forest["validation_x"],
+            "validation_pairs": random_forest["validation_pairs"],
+            "feature_names": ("lag_log1p_flow",),
+        }
         minakawa = {}
         for family, variant in (
             ("minakawa_ggae_gravity", "ggae_gravity"),
@@ -673,6 +683,7 @@ class OECDCutoffProvider:
             "tower_b": tower_b,
             "tower_c": tower_c,
             "random_forest": random_forest,
+            "surge_logistic": surge_logistic,
             **minakawa,
             "fusion": fusion,
             "gm_large": gm_large,
@@ -1239,6 +1250,13 @@ class SyntheticCutoffProvider:
                 "dynamic": arrays["tower_c_dynamic"],
             },
             "random_forest": {
+                **shared, "status": "ready", "train_x": arrays["rf_train_x"],
+                "train_y": arrays["rf_train_y"], "train_years": arrays["rf_train_years"],
+                "validation_x": arrays["rf_validation_x"],
+                "validation_pairs": arrays["rf_validation_pairs"],
+                "feature_names": ("lag_log1p_flow",),
+            },
+            "surge_logistic": {
                 **shared, "status": "ready", "train_x": arrays["rf_train_x"],
                 "train_y": arrays["rf_train_y"], "train_years": arrays["rf_train_years"],
                 "validation_x": arrays["rf_validation_x"],

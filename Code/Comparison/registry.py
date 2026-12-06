@@ -164,6 +164,21 @@ def knockout_entry_from_manifest(
     log_path: Path,
     layout: ComparisonRunLayout,
 ) -> dict[str, Any]:
+    """Build a registry entry for a structurally ablated Fusion fit.
+
+    Args:
+        manifest: Completed knockout manifest with active Tower and lineage data.
+        checkpoint_path: Absolute path to the completed model checkpoint.
+        manifest_path: Absolute path to its completion manifest.
+        log_path: Absolute path to its training history.
+        layout: Comparison layout that owns all three artifacts.
+
+    Returns:
+        Registry-safe artifact and structural contract fields.
+
+    Raises:
+        ArtifactError: If the manifest or condition identity is incomplete.
+    """
     payload = dict(manifest)
     required = {
         "family",
@@ -177,6 +192,8 @@ def knockout_entry_from_manifest(
         "feature_hash",
         "pairing_lineage_id",
         "ablation_pairing_lineage_id",
+        "parent_pairing_lineage_id",
+        "active_towers",
         "tower_bundle_hash",
         "initial_student_state_hash",
         "sampler_plan_hash",
@@ -225,11 +242,12 @@ def knockout_entry_from_manifest(
         "parent_condition": parent,
         "parent_model_identity": payload["parent_model_identity"],
         "representation_knockout_component": tower,
-        "representation_knockout_semantics": "zero_pre_gate_representation",
+        "representation_knockout_semantics": "tower_absent_from_model",
+        "active_towers": list(payload["active_towers"]),
+        "parent_pairing_lineage_id": payload["parent_pairing_lineage_id"],
         "pairing_lineage_id": payload["pairing_lineage_id"],
         "ablation_pairing_lineage_id": payload["ablation_pairing_lineage_id"],
         "tower_bundle_hash": payload["tower_bundle_hash"],
-        "masked_tower_state_hash": payload["masked_tower_state_hash"],
         "initial_student_state_hash": payload["initial_student_state_hash"],
         "sampler_plan_hash": payload["sampler_plan_hash"],
         "randomness_plan_hash": payload["randomness_plan_hash"],
@@ -311,6 +329,24 @@ def build_final_registry(
     parent_entries: Iterable[Mapping[str, Any]],
     knockout_entries: Iterable[Mapping[str, Any]],
 ) -> dict[str, Any]:
+    """Validate and assemble comparison, parent and structural knockout fits.
+
+    Args:
+        comparison_run_id: Frozen Plan-3 comparison run identifier.
+        run_identity_hash: Identity shared by the comparison stage.
+        knockout_run_identity_hash: Optional distinct knockout-stage identity.
+        intake_identity: Provenance identity of Plan-1, Plan-2 and Plan-3 inputs.
+        comparison_feature_manifest: Serialized feature artifact descriptor.
+        comparison_entries: Completed Plan-3 baseline model entries.
+        parent_entries: Completed principal Fusion model entries from Plan 2.
+        knockout_entries: Completed structurally ablated Fusion entries.
+
+    Returns:
+        Complete final comparison registry payload.
+
+    Raises:
+        ArtifactError: If inventories, pairing or ablation contracts disagree.
+    """
     models = [dict(value) for value in comparison_entries]
     parents = [dict(value) for value in parent_entries]
     knockouts = [dict(value) for value in knockout_entries]
@@ -344,9 +380,7 @@ def build_final_registry(
             "selected_config_hash",
             "final_epoch_budget",
             "feature_hash",
-            "pairing_lineage_id",
             "tower_bundle_hash",
-            "initial_student_state_hash",
             "sampler_plan_hash",
             "randomness_plan_hash",
             "teacher_ledger_hash",
@@ -355,6 +389,20 @@ def build_final_registry(
                 raise ArtifactError(
                     f"Knockout {knockout['model_identity']} differs from parent in {field}."
                 )
+        expected_active_towers = [
+            family for family in ("tower_a", "tower_b", "tower_c")
+            if family != knockout["representation_knockout_component"]
+        ]
+        if (
+            knockout.get("representation_knockout_semantics")
+            != "tower_absent_from_model"
+            or knockout.get("active_towers") != expected_active_towers
+            or knockout.get("parent_pairing_lineage_id")
+            != parent["pairing_lineage_id"]
+            or not knockout.get("initial_student_state_hash")
+            or not knockout.get("pairing_lineage_id")
+        ):
+            raise ArtifactError("Knockout structural or parent pairing contract is invalid.")
         expected_ablation_lineage = sha256_json(
             {
                 "parent_pairing_lineage_id": parent["pairing_lineage_id"],
@@ -362,6 +410,8 @@ def build_final_registry(
                 "representation_knockout_component": knockout[
                     "representation_knockout_component"
                 ],
+                "ablation_pairing_lineage_id": knockout["pairing_lineage_id"],
+                "initial_student_state_hash": knockout["initial_student_state_hash"],
             }
         )
         if knockout.get("ablation_pairing_lineage_id") != expected_ablation_lineage:

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import types
-
 import numpy as np
 import pytest
 import torch
@@ -20,7 +18,8 @@ from Models.tower_b import NodeExpertNetwork
 from Models.tower_c import EdgeExpertNetwork
 
 
-def _model(knockout):
+def _model(knockout=None, variant="rolling"):
+    """Build a small live-input model with explicit Tower initialization."""
     snapshot = Data(
         x=torch.ones((3, 4)),
         edge_index=torch.tensor([[0, 1, 2], [1, 2, 0]]),
@@ -39,13 +38,13 @@ def _model(knockout):
         },
     }
     tower_a = ResidualGATEncoder(
-        4, 128, 32, num_layers=3, heads=8, dropout=0.2,
+        4, 4, 3, num_layers=2, heads=2, dropout=0.0,
         alpha=DEFAULT_RESIDUAL_ALPHA, edge_dim=2, device="cpu",
     )
-    tower_b = NodeExpertNetwork(2, 2, 2, 4, 4, 4, dropout=0.0)
-    tower_c = EdgeExpertNetwork(4, 3, 32, 7, dropout=0.1)
+    tower_b = NodeExpertNetwork(2, 2, 2, 2, 2, 2, dropout=0.0)
+    tower_c = EdgeExpertNetwork(4, 3, 4, 7, dropout=0.0)
     tower_bundle = {
-        "bundle_id": "fixture-bundle",
+        "bundle_hash": "fixture-bundle",
         "states": {
             "tower_a": tower_a.state_dict(),
             "tower_b": tower_b.state_dict(),
@@ -53,17 +52,17 @@ def _model(knockout):
         },
         "configs": {
             "tower_a": {
-                "hidden_dim": 128, "output_dim": 32, "gat_heads": 8,
-                "layers": 3, "dropout": 0.2,
+                "hidden_dim": 4, "output_dim": 3, "gat_heads": 2,
+                "layers": 2, "dropout": 0.0,
                 "residual_alpha": DEFAULT_RESIDUAL_ALPHA,
             },
             "tower_b": {
-                "economic_hidden_dim": 4, "conflict_hidden_dim": 4,
-                "social_hidden_dim": 4, "sequence_length": 5,
+                "economic_hidden_dim": 2, "conflict_hidden_dim": 2,
+                "social_hidden_dim": 2, "sequence_length": 5,
                 "dropout": 0.0,
             },
             "tower_c": {
-                "hidden_dim": 32, "sequence_length": 7, "dropout": 0.1,
+                "hidden_dim": 4, "sequence_length": 7, "dropout": 0.0,
             },
         },
     }
@@ -73,63 +72,58 @@ def _model(knockout):
         gate_layers=[8],
         head_layers=[8],
         head_dropout=0.0,
-        variant="rolling",
+        variant=variant,
         tower_bundle=tower_bundle,
         representation_knockout=knockout,
     ).eval()
-    fixed = (
-        torch.arange(256, dtype=torch.float32).reshape(2, 128),
-        torch.arange(96, dtype=torch.float32).reshape(2, 48) + 1000,
-        torch.arange(64, dtype=torch.float32).reshape(2, 32) + 2000,
-    )
-
-    def representations(self, batch):
-        return tuple(value.clone() for value in fixed)
-
-    model._tower_representations = types.MethodType(representations, model)
-    return model, fixed
+    return model
 
 
-@pytest.mark.parametrize(
-    ("tower", "index"), (("tower_b", 1), ("tower_c", 2))
-)
-def test_exactly_one_representation_zeroed_immediately_before_gate(tower, index):
-    model, fixed = _model(tower)
-    captured = {}
-
-    def capture(_, inputs):
-        captured["gate_input"] = inputs[0].detach().clone()
-
-    hook = model.gate.register_forward_pre_hook(capture)
-    batch = {"prob_feats": torch.zeros((2, 4))}
+@pytest.mark.parametrize("condition", ("rolling", "rf_distill"))
+@pytest.mark.parametrize("tower", ("tower_b", "tower_c"))
+def test_knockout_removes_disabled_module_and_representation(condition, tower):
+    """Check both Fusion conditions use only active knockout modules."""
+    model = _model(tower, variant=condition)
+    batch = _live_batch()
     with torch.no_grad():
         components = model._fusion_components(batch)
-    hook.remove()
-    representations = components["boundary_representations"]
-    assert representations[index].shape == fixed[index].shape
-    assert torch.count_nonzero(representations[index]) == 0
-    gate_input = captured["gate_input"]
-    assert gate_input.shape[1] == 48 + 32
-    start, end = ((0, 48) if tower == "tower_b" else (48, 80))
-    assert torch.count_nonzero(gate_input[:, start:end]) == 0
-    assert model.last_representation_knockout_diagnostics["applied_at"] == (
-        "post_fusion_layernorm_before_first_fusion_use"
-    )
+    survivor = "tower_c" if tower == "tower_b" else "tower_b"
+    width = 4 if survivor == "tower_c" else 24
+    assert model.active_towers == ("tower_a", survivor)
+    assert not hasattr(model, tower)
+    assert not hasattr(model, f"fusion_norm_{tower[-1]}")
+    assert not hasattr(model, "gate")
+    assert tower not in components["boundary_representations"]
+    assert set(components["boundary_representations"]) == set(model.active_towers)
+    assert components["weights"] is None
+    assert components["h_bc"].shape == (2, width)
+    assert model.tower_a_projection.in_features == 12
+    assert model.tower_a_projection.out_features == width
+    assert model.head[0].in_features == width + 4
+    assert model.auxiliary_head[0].in_features == width + 4
+    assert all(tower not in key for key in model.state_dict())
+    assert model.last_representation_knockout_diagnostics[
+        "inactive_tower_has_representation"
+    ] is False
 
 
 def test_parent_fusion_keeps_tower_a_active_and_functional():
-    parent, fixed = _model(None)
-    batch = {"prob_feats": torch.zeros((2, 4))}
+    """The complete model preserves the learned B/C gate and Tower A path."""
+    parent = _model(None)
+    batch = _live_batch()
     with torch.no_grad():
         parent_components = parent._fusion_components(batch)
         parent_result = parent.forward_with_representations(batch)
     assert parent_result[0].shape == (2, 1)
     assert parent.representation_knockout is None
-    assert torch.count_nonzero(parent_components["boundary_representations"][0]) > 0
+    assert parent.active_towers == ("tower_a", "tower_b", "tower_c")
+    assert hasattr(parent, "gate")
+    assert torch.count_nonzero(parent_components["boundary_representations"]["tower_a"]) > 0
     assert any(parameter.requires_grad for parameter in parent.tower_a.parameters())
 
 
 def test_canonical_knockout_roster_contains_only_b_and_c_for_both_conditions():
+    """The fixed roster contains both B/C knockouts for each parent and seed."""
     roster = knockout_roster()
     expected_conditions = {
         f"{parent}_knockout_{tower}"
@@ -141,3 +135,32 @@ def test_canonical_knockout_roster_contains_only_b_and_c_for_both_conditions():
     assert {item.condition for item in roster} == expected_conditions
     assert {item.condition for item in roster} == set(KNOCKOUT_CONDITIONS)
     assert {item.seed for item in roster} == set(FINAL_SEEDS)
+
+
+def _live_batch():
+    """Build two synthetic live graph, node-history and edge-history pairs.
+
+    Returns:
+        Features with A nodes ``[3, 4]``, B histories ``[2, 5, 2]``, C
+        histories ``[2, 7, 3]``, and reference features ``[2, 4]``.
+    """
+    snapshot = Data(
+        x=torch.arange(12, dtype=torch.float32).reshape(3, 4) / 10.0,
+        edge_index=torch.tensor([[0, 1, 2], [1, 2, 0]]),
+        edge_attr=torch.ones((3, 2)),
+    )
+    return {
+        "tower_a_snapshots": (snapshot,),
+        "tower_a_snapshot_index": torch.zeros(2, dtype=torch.long),  # [2]
+        "tower_a_source_index": torch.tensor([0, 1]),  # [2]
+        "tower_a_destination_index": torch.tensor([1, 2]),  # [2]
+        "be_src": torch.randn(2, 5, 2),  # [2, 5, 2]
+        "bc_src": torch.randn(2, 5, 2),  # [2, 5, 2]
+        "bs_src": torch.randn(2, 5, 2),  # [2, 5, 2]
+        "be_dst": torch.randn(2, 5, 2),  # [2, 5, 2]
+        "bc_dst": torch.randn(2, 5, 2),  # [2, 5, 2]
+        "bs_dst": torch.randn(2, 5, 2),  # [2, 5, 2]
+        "c_stat": torch.randn(2, 4),  # [2, 4]
+        "c_dyn": torch.randn(2, 7, 3),  # [2, 7, 3]
+        "prob_feats": torch.zeros(2, 4),  # [2, 4]
+    }

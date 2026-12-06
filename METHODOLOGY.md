@@ -52,25 +52,23 @@ Tower C uses bilateral resistance, geographic, policy, stock, and state-related 
 
 ### Fusion
 
-Fusion combines the learned representations using a residual fusion architecture and learned gating.
+Fusion on `main` learns a gate over the concatenated B/C backbone and adds a bounded residual from Tower A. Both prediction heads read the fused representation and the rolling-reference features.
 
 Two Fusion training conditions are implemented:
 
 - `rolling`
 - `rf_distill`
 
-The public controlled knockout experiments retain:
+The controlled experiments remove Tower B or Tower C under each Fusion training condition. A removed tower contributes no module, weights, or representation to the ablated fit. The surviving B/C representation goes directly to the residual fusion path, and the projection and head input sizes follow its width. Tower A participates in each condition.
 
-- Tower-B knockout
-- Tower-C knockout
-
-Tower A remains part of the parent Fusion architecture.
+The committed reporting tables describe the historical thesis runs. Corrected runs have their own output directory.
 
 ## Comparison Models
 
 The experimental benchmark includes:
 
 - Random Forest
+- Class-balanced logistic regression for direct binary surge detection using the same one-year lagged log flow available to Random Forest
 - Minakawa-style GGAE/gravity comparison
 - Minakawa MLP variants
 - GM-Large gravity comparison
@@ -78,11 +76,11 @@ The experimental benchmark includes:
 
 ## Hyperparameter Optimization
 
-Hyperparameter optimization is performed only on historical development folds.
+Hyperparameter optimization uses only the historical development folds. The benchmark models with a search space, including the direct surge classifier, require completed selections before a managed experiment starts.
 
-Fusion uses a paired search protocol across its training conditions so that comparable configurations share the same sampled architecture/hyperparameter proposal where required by the experiment.
+Tower A/B/C and Fusion default to versioned design settings. Their respective budgets are 100, 50, and 100 epochs for the towers and 25 burn-in plus 50 post-burn-in epochs for each Fusion condition. The archived reports do not provide the selected settings from the thesis runs.
 
-Final outer-test models are trained using the selected historical configurations.
+Optional neural HPO uses paired Fusion proposals and chooses a winner for each condition. The final fits use those selections when the complete compatible neural set is available. The resolved selection source and epoch budgets are recorded with the rolling roster.
 
 ## Rolling Evaluation
 
@@ -122,6 +120,8 @@ Examples include:
 
 The surge/decline threshold used by the project is **0.35 in log space**.
 
+The classifier is trained on the indicator that current log flow exceeds previous log flow by more than `0.35`. It selects the regularization parameter by mean development-fold surge F1 and uses `0.5` as the probability cutoff. Its surge results use the same observed-lag bilateral cohort as the other models. Missing observations carry forward the last known flow for that classifier. The classifier contributes surge probabilities, decisions, and event metrics.
+
 Evaluation also includes per-year results, seed aggregation, comparable-mass diagnostics, and paired comparisons where the experimental design permits them.
 
 ## Reproducibility
@@ -134,7 +134,7 @@ The project fixes:
 - target masks
 - graph universe
 - model search spaces
-- selected historical configurations
+- fixed neural settings or selected historical configurations and their source
 - evaluation metric definitions
 
 The five outer seeds used for stochastic models are:

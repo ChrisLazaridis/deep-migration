@@ -64,6 +64,7 @@ def _real_smoke_selections() -> dict[str, dict]:
 
 def test_bounded_real_repository_dispatch_smoke(tmp_path: Path) -> None:
     """Exercise the production repository boundary on a tiny synthetic cutoff."""
+    # 1. Build the target-local roster and mandatory selected records.
     provider = SyntheticCutoffProvider()
     selections = _real_smoke_selections()
     for condition in DETERMINISTIC_BASELINES:
@@ -103,6 +104,7 @@ def test_bounded_real_repository_dispatch_smoke(tmp_path: Path) -> None:
           for condition in DETERMINISTIC_BASELINES),
     )
 
+    # 2. Fit and strict-resume each bounded unit before checking its artifacts.
     results = engine.run_repository(units, device="cpu")
     assert len(results) == len(units)
     assert {item["status"] for item in results} == {"evaluated"}
@@ -119,6 +121,7 @@ def test_bounded_real_repository_dispatch_smoke(tmp_path: Path) -> None:
     for family in ("fusion", "tower_a", "tower_b", "tower_c", "random_forest"):
         assert fresh_fusion_payload["components"][family].get("private_state_applied") is not True
 
+    # 3. Check only active Tower fits and prediction-before-reveal ordering.
     rf_checkpoints = []
     actual_ledgers = {}
     actual_metadata = {}
@@ -151,11 +154,22 @@ def test_bounded_real_repository_dispatch_smoke(tmp_path: Path) -> None:
             assert estimator.random_state == unit.seed
             rf_checkpoints.append(estimator)
         if unit.model_family == "fusion":
-            assert "fit tower_a" in metadata["event_log"]
-            assert "fit tower_b" in metadata["event_log"]
-            assert "fit tower_c" in metadata["event_log"]
+            excluded = (
+                unit.condition.split("_knockout_", 1)[1]
+                if unit.condition and "_knockout_" in unit.condition else None
+            )
+            active_towers = tuple(
+                family for family in ("tower_a", "tower_b", "tower_c")
+                if family != excluded
+            )
+            for family in active_towers:
+                assert f"fit {family}" in metadata["event_log"]
+            if excluded is not None:
+                assert f"fit {excluded}" not in metadata["event_log"]
+            assert metadata["checkpoint_components"].get(excluded) is not True
             assert metadata["event_log"].index("prediction_materialized") < metadata["event_log"].index("target_truth_opened")
 
+    # 4. Preserve distinct RF seeds and finalize the common observed cohort.
     assert len(rf_checkpoints) == 2
     assert rf_checkpoints[0] is not rf_checkpoints[1]
     assert rf_checkpoints[0].random_state != rf_checkpoints[1].random_state

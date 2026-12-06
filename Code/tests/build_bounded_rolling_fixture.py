@@ -19,7 +19,9 @@ from Tuning.runners import (
     _rolling_gm_large_result,
     _rolling_random_forest_result,
 )
-from Tuning.selection_registry import selection_record, write_selection_registry
+from Tuning.selection_registry import (
+    resolve_experiment_selections, selection_record, write_selection_registry,
+)
 
 
 TARGET_YEAR = 2001
@@ -82,24 +84,25 @@ def _write_config(config_path: Path, *, data_root: Path, output_root: Path) -> N
 
 
 def _write_selection_registry(output_root: Path) -> dict[str, Any]:
+    """Publish fixture comparison records and resolve the managed neural defaults.
+
+    Args:
+        output_root: The temporary root for the bounded rolling fixture.
+
+    Returns:
+        The same effective selection registry used by audit and finalization.
+    """
+    # 1. Create schema-valid benchmark records without running expensive searches.
     selections: dict[str, Mapping[str, Any]] = {}
-    for family in (
-        "tower_a", "tower_b", "tower_c", "minakawa_ggae_gravity",
-        "minakawa_mlp_paper", "minakawa_mlp_rich",
-    ):
+    for family in ("minakawa_ggae_gravity", "minakawa_mlp_paper", "minakawa_mlp_rich"):
         selections[family] = selection_record(
-            family=family, parameters={"fixture_family": family}, final_epoch_budget=1,
+            family=family, parameters=default_configuration(family), final_epoch_budget=1,
         )
     selections["random_forest"] = selection_record(
         family="random_forest", parameters=default_configuration("random_forest"),
     )
-    fusion = default_configuration("fusion")
-    selections["fusion:rolling"] = selection_record(
-        family="fusion", condition="rolling", parameters=fusion, final_epoch_budget=1,
-    )
-    selections["fusion:rf_distill"] = selection_record(
-        family="fusion", condition="rf_distill",
-        parameters={**fusion, "condition": "rf_distill"}, final_epoch_budget=1,
+    selections["surge_logistic"] = selection_record(
+        family="surge_logistic", parameters={"C": 1.0},
     )
     selections["gm_large"] = selection_record(
         family="gm_large",
@@ -112,12 +115,15 @@ def _write_selection_registry(output_root: Path) -> dict[str, Any]:
         selections[condition] = selection_record(
             family=condition, parameters={"condition": condition},
         )
-    return write_selection_registry(
-        output_root / "selection_registry.json",
+    # 2. Use the same fallback and provenance as the production evaluation CLI.
+    path = output_root / "selection_registry.json"
+    write_selection_registry(
+        path,
         run_id="bounded_evaluation_driver",
         selections=selections,
         protocol_metadata={"test_fixture": True},
     )
+    return resolve_experiment_selections(path, expected_run_id="bounded_evaluation_driver")
 
 
 def _runner_kwargs(

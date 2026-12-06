@@ -17,7 +17,7 @@ from Training.providers import (
 )
 from Tuning.canonical_hpo import configured_experiment_config
 from Tuning.families import HPO_FAMILIES, required_sources_for_family
-from Tuning.selection_registry import load_selection_registry, registry_path
+from Tuning.selection_registry import registry_path, resolve_experiment_selections
 
 
 def _years(root: Path, count: int) -> list[int]:
@@ -67,6 +67,7 @@ def _families(stage: str, config: Any) -> tuple[str, ...]:
 
 
 def main() -> int:
+    """Print the managed preflight report and return its shell exit status."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--stage", choices=("hpo", "training", "evaluation"), required=True)
     parser.add_argument("--config", type=Path, required=True)
@@ -77,6 +78,7 @@ def main() -> int:
 
     report: dict[str, Any] = {"stage": args.stage, "checks": {}, "source_gates": {}}
     try:
+        # 1. Validate the runtime configuration and all cutoff-safe inputs.
         config = configured_experiment_config(args.config)
         config.validate()
         report["checks"]["config"] = "ok"
@@ -142,17 +144,20 @@ def main() -> int:
             except Exception as exc:  # report every gate; fail closed below
                 report["source_gates"][family] = {"blocked": str(exc)}
 
+        # 2. Require benchmark HPO and resolve the neural settings for training.
         if args.stage in {"training", "evaluation"}:
-            registry = registry_path(args.output_root)
-            load_selection_registry(
-                registry,
-                require_complete=True,
+            registry = resolve_experiment_selections(
+                registry_path(args.output_root),
                 expected_run_id=config.run_id,
             )
-            report["checks"]["selection_registry"] = "complete"
+            report["checks"]["selection_registry"] = {
+                "comparison_hpo": "complete",
+                "neural_selection_source": registry["effective_selection"]["neural_selection_source"],
+            }
         else:
             report["checks"]["selection_registry"] = "not_required_before_hpo_completion"
 
+        # 3. Check that the selected backend exposes the allocated CUDA device.
         if str(args.device).startswith("cuda:"):
             import torch
 

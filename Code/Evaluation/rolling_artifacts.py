@@ -8,11 +8,12 @@ import numpy as np
 import pandas as pd
 
 from Comparison.io import atomic_parquet_write, parquet_read_checked
+from Comparison.contracts import SURGE_PROBABILITY_THRESHOLD
 from Scientific_Protocol.artifacts import ArtifactError
 from Evaluation.flow import FlowReconstructionError, canonical_log_to_flow
 
 
-PREDICTION_ONLY_SCHEMA = "methodology_v2_prediction_only_rolling_v2"
+PREDICTION_ONLY_SCHEMA = "methodology_v2_prediction_only_rolling_v3"
 PREDICTION_ONLY_COLUMNS = (
     "schema_version",
     "model_family",
@@ -29,6 +30,9 @@ PREDICTION_ONLY_COLUMNS = (
     "corridor",
     "predicted_log",
     "predicted_flow",
+    "prediction_kind",
+    "surge_probability",
+    "predicted_surge",
     "inference_eligible",
     "training_edge",
     "previous_log",
@@ -88,7 +92,18 @@ def validate_prediction_only_frame(
     *,
     expected: Mapping[str, Any] | None = None,
 ) -> pd.DataFrame:
-    """Validate an immutable prediction artifact without opening target truth."""
+    """Validate immutable flow or classifier rows without opening target truth.
+
+    Args:
+        frame: Prediction rows covering one inference universe, [M].
+        expected: Optional scalar identity fields to require.
+
+    Returns:
+        Copy of the frame projected to the locked schema.
+
+    Raises:
+        ArtifactError: If schema, prediction kind, probabilities, or identity is invalid.
+    """
     if not isinstance(frame, pd.DataFrame):
         raise ArtifactError("Prediction-only artifact must be a DataFrame.")
     if set(frame.columns) != set(PREDICTION_ONLY_COLUMNS):
@@ -111,9 +126,40 @@ def validate_prediction_only_frame(
     pair_columns = ["target_year", "source_idx", "destination_idx"]
     if frame.duplicated(pair_columns).any():
         raise ArtifactError("Prediction-only artifact contains duplicate prediction keys.")
-    for name in ("predicted_log", "predicted_flow", "previous_log", "prev_flow_used"):
+    kinds = set(frame["prediction_kind"].astype(str))
+    if not kinds <= {"log_flow", "surge_probability"} or len(kinds) != 1:
+        raise ArtifactError("Prediction-only artifact mixes or lacks prediction kinds.")
+    families = set(frame["model_family"].astype(str))
+    if len(families) != 1:
+        raise ArtifactError("Prediction-only artifact mixes model families.")
+    kind = next(iter(kinds))
+    family = next(iter(families))
+    if (family == "surge_logistic") != (kind == "surge_probability"):
+        raise ArtifactError("Prediction kind does not match the model family.")
+    for name in ("previous_log", "prev_flow_used"):
         if not np.all(np.isfinite(frame[name].to_numpy(dtype=np.float64))):
             raise ArtifactError(f"Prediction-only artifact contains non-finite {name}.")
+    if kind == "log_flow":
+        for name in ("predicted_log", "predicted_flow"):
+            if not np.all(np.isfinite(frame[name].to_numpy(dtype=np.float64))):
+                raise ArtifactError(f"Prediction-only artifact contains non-finite {name}.")
+        if frame["surge_probability"].notna().any():
+            raise ArtifactError("Flow predictions cannot include classifier probabilities.")
+    else:
+        probabilities = frame["surge_probability"].to_numpy(dtype=np.float64)
+        if not np.all(np.isfinite(probabilities)) or np.any(
+            (probabilities < 0.0) | (probabilities > 1.0)
+        ):
+            raise ArtifactError("Classifier predictions must have probabilities in [0, 1].")
+        if frame[["predicted_log", "predicted_flow"]].notna().any().any():
+            raise ArtifactError("Classifier artifacts cannot contain flow predictions.")
+        if not frame["predicted_surge"].isin([True, False]).all():
+            raise ArtifactError("Classifier predictions must contain binary decisions.")
+        expected_decisions = probabilities >= SURGE_PROBABILITY_THRESHOLD
+        if not np.array_equal(
+            frame["predicted_surge"].to_numpy(dtype=bool), expected_decisions,
+        ):
+            raise ArtifactError("Classifier decisions disagree with the locked 0.5 cutoff.")
     if frame["target_year"].astype(int).nunique() != 1:
         raise ArtifactError("Prediction-only artifact contains multiple target years.")
     if frame["training_cutoff"].astype(int).nunique() != 1:
@@ -135,32 +181,84 @@ def validate_prediction_only_frame(
 def build_prediction_only_frame(
     *,
     capability: Any,
-    prediction: Any,
+    prediction: Any | None,
     model_family: str,
     condition: str | None,
     seed: int | None,
     training_cutoff: int,
     selected_config_name: str,
+    prediction_kind: str = "log_flow",
+    surge_probabilities: Any | None = None,
+    predicted_surge: Any | None = None,
 ) -> pd.DataFrame:
-    """Build rows using only cutoff-safe prediction inputs and prior state."""
-    predicted = np.asarray(prediction, dtype=np.float64)
-    inference = np.asarray(capability.prediction.prediction_eligible, dtype=bool)
-    if predicted.shape != inference.shape:
-        raise ArtifactError("Prediction-only matrix does not match the inference universe.")
-    if not np.all(np.isfinite(predicted[inference])):
-        raise ArtifactError("Prediction-only matrix is non-finite on the inference universe.")
+    """Build cutoff-safe flow or classifier predictions and their prior state.
+
+    Args:
+        capability: Sealed provider capability for the target year.
+        prediction: Log-flow matrix, [nodes, nodes], or null for a classifier.
+        model_family: Registry family name.
+        condition: Model condition recorded in the unit identity.
+        seed: Model seed, or null for a deterministic model.
+        training_cutoff: Last year visible to model fitting.
+        selected_config_name: Resolved selection source name.
+        prediction_kind: Either ``log_flow`` or ``surge_probability``.
+        surge_probabilities: Pair-aligned positive-class probabilities, [M].
+        predicted_surge: Pair-aligned binary decisions, [M].
+
+    Returns:
+        Prediction-only rows covering the exact inference universe.
+
+    Raises:
+        ArtifactError: If predictions do not match the inference contract.
+    """
+    inference = np.asarray(capability.prediction.prediction_eligible, dtype=bool)  # [N, N]
+    if prediction_kind not in {"log_flow", "surge_probability"}:
+        raise ArtifactError("Unsupported prediction-only kind.")
     rows, columns = np.where(inference)
+    if prediction_kind == "log_flow":
+        predicted = np.asarray(prediction, dtype=np.float64)  # [N, N]
+        if predicted.shape != inference.shape:
+            raise ArtifactError("Prediction-only matrix does not match the inference universe.")
+        if not np.all(np.isfinite(predicted[inference])):
+            raise ArtifactError("Prediction-only matrix is non-finite on the inference universe.")
+        try:
+            predicted_flow = canonical_log_to_flow(
+                predicted[rows, columns], context="rolling prediction-only artifact"
+            )  # [M]
+        except FlowReconstructionError as exc:
+            raise ArtifactError(str(exc)) from exc
+        probability_values = np.full(len(rows), np.nan, dtype=np.float64)  # [M]
+        decision_values = np.zeros(len(rows), dtype=bool)  # [M]
+        predicted_log_values = predicted[rows, columns]  # [M]
+    else:
+        if prediction is not None or surge_probabilities is None or predicted_surge is None:
+            raise ArtifactError("Classifier rows require probabilities and decisions only.")
+        probability_values = np.asarray(surge_probabilities, dtype=np.float64).reshape(-1)  # [M]
+        raw_decisions = np.asarray(predicted_surge).reshape(-1)  # [M]
+        if (
+            raw_decisions.shape != (len(rows),)
+            or not np.isin(raw_decisions, (False, True, 0, 1)).all()
+        ):
+            raise ArtifactError("Classifier decisions must be binary and pair-aligned.")
+        decision_values = raw_decisions.astype(bool)  # [M]
+        if probability_values.shape != (len(rows),):
+            raise ArtifactError("Classifier predictions do not cover the inference universe.")
+        if (
+            not np.all(np.isfinite(probability_values))
+            or np.any((probability_values < 0.0) | (probability_values > 1.0))
+        ):
+            raise ArtifactError("Classifier probabilities are not finite values in [0, 1].")
+        if not np.array_equal(
+            decision_values, probability_values >= SURGE_PROBABILITY_THRESHOLD,
+        ):
+            raise ArtifactError("Classifier decisions disagree with the locked 0.5 cutoff.")
+        predicted_log_values = np.full(len(rows), np.nan, dtype=np.float64)  # [M]
+        predicted_flow = np.full(len(rows), np.nan, dtype=np.float64)  # [M]
     if not len(rows):
         raise ArtifactError("Prediction-only artifact has an empty inference universe.")
     labels = tuple(str(value) for value in capability.prediction.node_labels)
-    if len(labels) != predicted.shape[0]:
+    if len(labels) != inference.shape[0]:
         raise ArtifactError("Prediction-only node labels do not match prediction geometry.")
-    try:
-        predicted_flow = canonical_log_to_flow(
-            predicted[rows, columns], context="rolling prediction-only artifact"
-        )
-    except FlowReconstructionError as exc:
-        raise ArtifactError(str(exc)) from exc
     previous_flow = np.asarray(capability.prediction.state_before, dtype=np.float64)[rows, columns]
     previous_log = np.log1p(np.maximum(previous_flow, 0.0))
     training_edge = np.asarray(capability.training.training_edge_mask, dtype=bool)
@@ -199,8 +297,11 @@ def build_prediction_only_frame(
         "nationality": [labels[index] for index in rows],
         "destination": [labels[index] for index in columns],
         "corridor": [f"{source}_{destination}" for source, destination in zip(rows, columns)],
-        "predicted_log": predicted[rows, columns],
+        "predicted_log": predicted_log_values,
         "predicted_flow": predicted_flow,
+        "prediction_kind": np.full(len(rows), prediction_kind, dtype=object),
+        "surge_probability": probability_values,
+        "predicted_surge": decision_values,
         "inference_eligible": np.ones(len(rows), dtype=bool),
         "training_edge": training_edge[rows, columns],
         "previous_log": previous_log,
@@ -232,6 +333,18 @@ def read_prediction_only_frame(
 
 
 def prediction_matrix_from_frame(frame: pd.DataFrame, capability: Any) -> np.ndarray:
+    """Build the finite matrix used to cross the held-out truth barrier.
+
+    For classification models the prior log-flow reference authorizes the same
+    observed-lag cohort while the model's probabilities remain the only output.
+
+    Args:
+        frame: Validated prediction-only rows.
+        capability: Sealed target-year provider capability.
+
+    Returns:
+        Log-flow predictions or prior references, [nodes, nodes], float64.
+    """
     validated = validate_prediction_only_frame(frame)
     inference = np.asarray(capability.prediction.prediction_eligible, dtype=bool)
     source_values = validated["source_idx"].to_numpy(dtype=int)
@@ -251,9 +364,13 @@ def prediction_matrix_from_frame(frame: pd.DataFrame, capability: Any) -> np.nda
     if actual != expected:
         raise ArtifactError("Prediction-only artifact does not exactly cover the inference universe.")
     matrix = np.zeros_like(inference, dtype=np.float64)
-    matrix[
-        source_values, destination_values,
-    ] = validated["predicted_log"].to_numpy(dtype=np.float64)
+    kind = str(validated["prediction_kind"].iloc[0])
+    matrix_values = (
+        validated["predicted_log"].to_numpy(dtype=np.float64)
+        if kind == "log_flow"
+        else validated["previous_log"].to_numpy(dtype=np.float64)
+    )
+    matrix[source_values, destination_values] = matrix_values
     if not np.all(np.isfinite(matrix[inference])):
         raise ArtifactError("Prediction-only artifact reconstructs non-finite inference values.")
     return matrix

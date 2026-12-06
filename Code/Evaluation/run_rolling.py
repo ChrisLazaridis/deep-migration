@@ -24,7 +24,7 @@ from Scientific_Protocol.methodology_artifacts import (
 from Comparison.contracts import KNOCKOUT_TOWERS
 from Training.providers import OECDCutoffProvider, SyntheticCutoffProvider
 from Tuning.canonical_hpo import configured_experiment_config
-from Tuning.selection_registry import load_selection_registry, registry_path
+from Tuning.selection_registry import registry_path, resolve_experiment_selections
 
 from .canonical_finalization import build_secondary_ensemble_ledgers, finalize_evaluation
 from .rolling import (
@@ -47,6 +47,19 @@ LOCKED_ENSEMBLE_SEEDS = (101, 202, 303, 404, 505)
 
 
 def _load_config(path: Path, *, output_root: Path | None = None) -> dict[str, Any]:
+    """Load a rolling config and resolve the selections used by managed runs.
+
+    Args:
+        path: The experiment configuration JSON file.
+        output_root: Location of the HPO registry if selections are not embedded.
+
+    Returns:
+        Configuration with target years and the selections needed by the engine.
+
+    Raises:
+        ArtifactError: If required configuration or benchmark selections are absent.
+    """
+    # 1. Accept the existing configuration and target-calendar forms.
     value = read_json_object(path, label="rolling configuration")
     if "target_years" not in value and "outer_evaluation_years" in value:
         value["target_years"] = list(value["outer_evaluation_years"])
@@ -54,21 +67,36 @@ def _load_config(path: Path, *, output_root: Path | None = None) -> dict[str, An
     missing = sorted(required - set(value))
     if missing:
         raise ArtifactError(f"Rolling configuration lacks fields: {missing}")
+    # 2. Resolve a coherent neural source and retain it for the resume guard.
     if "selected_configurations" not in value:
         if output_root is None:
             raise ArtifactError("Rolling configuration needs a selection registry or output root.")
         expected_run_id = value.get("run_id")
-        value["selected_configurations"] = load_selection_registry(
+        registry = resolve_experiment_selections(
             registry_path(output_root),
-            require_complete=True,
             expected_run_id=(str(expected_run_id) if expected_run_id is not None else None),
-        )["selections"]
+        )
+        value["selected_configurations"] = registry["selections"]
+        value["selection_registry"] = registry
+        value["effective_selection"] = registry["effective_selection"]
     if not isinstance(value["selected_configurations"], Mapping):
         raise ArtifactError("Rolling selected_configurations must be a mapping.")
     return value
 
 
 def _unit_metadata(unit: RollingUnit) -> dict[str, Any]:
+    """Return the model role, seed, and outcome metadata for publication.
+
+    Args:
+        unit: One model-year entry in the locked rolling roster.
+
+    Returns:
+        The publication identity shared by that model's yearly units.
+
+    Raises:
+        ArtifactError: If the unit lacks its required role or seed metadata.
+    """
+    # 1. Validate roles and the seed-invariant model contracts.
     role = unit.role
     if role not in {"principal", "knockout", "comparison", "deterministic"}:
         raise ArtifactError(
@@ -85,6 +113,17 @@ def _unit_metadata(unit: RollingUnit) -> dict[str, Any]:
             "seed": None,
             "seed_invariant": True,
         }
+    if unit.model_family == "surge_logistic":
+        if unit.seed is not None or role != "comparison":
+            raise ArtifactError("Surge logistic metadata must be comparison, seed-null, and seed-invariant.")
+        return {
+            "family": "surge_logistic", "condition": unit.condition,
+            "role": role, "model_group": "learned_comparison_model",
+            "seed": None, "seed_invariant": True, "primary_result": True,
+            "artifact_kind": "learned_classifier_checkpoint",
+            "prediction_kind": "surge_probability",
+        }
+    # 2. Assign publication roles to flow models and temporal reference rules.
     if role == "deterministic":
         alias = "rolling_mean_5" if unit.condition == "residual_anchor" else None
         return {
@@ -151,13 +190,31 @@ def _roster_payload(units: Sequence[RollingUnit]) -> dict[str, Any]:
     }
 
 
-def _write_or_validate_roster(output_root: Path, units: Sequence[RollingUnit]) -> dict[str, Any]:
+def _write_or_validate_roster(
+    output_root: Path, units: Sequence[RollingUnit], *,
+    effective_selection: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Persist the run roster and reject changes to the execution contract on resume.
+
+    Args:
+        output_root: Directory shared by training, evaluation, and resume.
+        units: Ordered model-year roster.
+        effective_selection: Resolved HPO or preset metadata for a managed run.
+
+    Returns:
+        The manifest used for the rolling run.
+
+    Raises:
+        ArtifactError: If the existing roster or selections differ.
+    """
     path = output_root / ROSTER_FILE
     payload = _roster_payload(units)
+    if effective_selection is not None:
+        payload["effective_selection"] = dict(effective_selection)
     if path.exists():
         existing = read_json_object(path, label="rolling roster")
         if existing != payload:
-            raise ArtifactError("Existing rolling roster differs from the requested run.")
+            raise ArtifactError("Existing rolling roster differs from the requested run. Choose a fresh output root.")
     else:
         atomic_write_json(path, payload)
     return payload
@@ -195,7 +252,7 @@ def _engine(config: Mapping[str, Any], *, output_root: Path, data_root: Path) ->
 
 def audit_rolling_run(*, output_root: Path, config: Mapping[str, Any], data_root: Path) -> dict[str, Any]:
     engine, units = _engine(config, output_root=output_root, data_root=data_root)
-    roster = _write_or_validate_roster(output_root, units)
+    roster = _write_or_validate_roster(output_root, units, effective_selection=config.get("effective_selection"))
     records: list[dict[str, Any]] = []
     incomplete: list[str] = []
     cohorts: dict[int, dict[str, Any]] = {}
@@ -285,11 +342,26 @@ def audit_rolling_run(*, output_root: Path, config: Mapping[str, Any], data_root
 
 
 def finalize_rolling_run(*, output_root: Path, config: Mapping[str, Any], data_root: Path) -> dict[str, Any]:
+    """Audit and publish rolling flow and classifier results across target years.
+
+    Args:
+        output_root: Location of unit artifacts and finalization output.
+        config: Rolling experiment settings and effective selections.
+        data_root: Directory containing the experiment's graph data.
+
+    Returns:
+        The finalization payload written to the experiment output root.
+
+    Raises:
+        ArtifactError: If planned outcomes or scored artifacts do not pass audit.
+    """
+    # 1. Verify and collect sealed predictions and scored rows for each model.
     audit = audit_rolling_run(output_root=output_root, config=config, data_root=data_root)
     engine, units = _engine(config, output_root=output_root, data_root=data_root)
     planned_years = tuple(sorted(int(year) for year in config["target_years"]))
     ledgers: dict[str, pd.DataFrame] = {}
-    metadata: dict[str, dict[str, str]] = {}
+    metadata: dict[str, dict[str, Any]] = {}
+    surge_prediction_artifacts: list[dict[str, Any]] = []
     coverage: dict[str, Any] = {}
     divergent: list[dict[str, Any]] = []
     model_year_inventory: list[dict[str, Any]] = []
@@ -336,6 +408,11 @@ def finalize_rolling_run(*, output_root: Path, config: Mapping[str, Any], data_r
                         f"Rolling ledger target-year inventory disagrees with unit metadata: {model_id}/{unit.target_year}."
                     )
                 frames.append(frame)
+                if unit.model_family == "surge_logistic":
+                    surge_prediction_artifacts.append({
+                        "model_id": model_id, "target_year": int(unit.target_year),
+                        "scored_prediction_path": str(path.resolve().relative_to(output_root.resolve())),
+                    })
         evaluated_years = sorted(
             int(item["target_year"]) for item in statuses if item["status"] == "evaluated"
         )
@@ -356,6 +433,7 @@ def finalize_rolling_run(*, output_root: Path, config: Mapping[str, Any], data_r
     if not ledgers:
         raise ArtifactError("No evaluated rolling ledgers are available for canonical finalization.")
 
+    # 2. Assemble stochastic flow ensembles and predeclared Fusion pairs.
     ensembles: dict[str, Any] = {}
     for key in sorted({(unit.model_family, unit.condition) for unit in units if unit.seed is not None}):
         family, condition = key
@@ -454,6 +532,7 @@ def finalize_rolling_run(*, output_root: Path, config: Mapping[str, Any], data_r
         if available and left_id in ledgers and right_id in ledgers:
             available_pairs.append((left_id, right_id))
 
+    # 3. Publish compatible metrics and the row-level surge artifact inventory.
     result = finalize_evaluation(
         ledgers=ledgers,
         surge_threshold=float(config.get("surge_threshold", 0.0)),
@@ -469,6 +548,8 @@ def finalize_rolling_run(*, output_root: Path, config: Mapping[str, Any], data_r
     result["rolling_audit"] = audit
     result["secondary_ensembles"] = ensembles
     result["model_year_inventory"] = model_year_inventory
+    if surge_prediction_artifacts:
+        result["surge_prediction_artifacts"] = surge_prediction_artifacts
     result["paired_comparison_inventory"] = {
         "planned_pair_count": len(pair_inventory),
         "available_pair_count": len(available_pairs),
@@ -506,7 +587,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             provider=engine.provider,
             requested_device=arguments.device,
         )
-        _write_or_validate_roster(output_root, units)
+        _write_or_validate_roster(output_root, units, effective_selection=config.get("effective_selection"))
         for unit in units:
             engine._request(unit)
             engine.provider.assert_cutoff_safe(
@@ -520,7 +601,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         }))
         return 0
     if arguments.command == "run":
-        _write_or_validate_roster(output_root, units)
+        _write_or_validate_roster(output_root, units, effective_selection=config.get("effective_selection"))
         result = engine.run_repository(units, device=arguments.device)
         print(methodology_json_dumps({"statuses": [item["status"] for item in result]}))
         return 0

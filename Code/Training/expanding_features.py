@@ -534,7 +534,7 @@ class ExpandingFeatureBuilder:
         rf_train_years = np.empty((0,), dtype=np.int64)
         rf_validation_x = np.empty((0, 1), dtype=np.float64)
         rf_validation_pairs = np.empty((0, 2), dtype=np.int64)
-        if family in {"random_forest", "fusion"}:
+        if family in {"random_forest", "surge_logistic", "fusion"}:
             self._mark("bilateral_target_flows")
             self._mark("RF_comparison_features")
             rf_frame = build_rf_feature_rows(
@@ -563,7 +563,7 @@ class ExpandingFeatureBuilder:
             "validation_year": int(validation_year), "years": list(years),
             "feature_names": {
                 "tower_b": list(tower_b),
-                "rf": ["lag_log1p_flow"] if family in {"random_forest", "fusion"} else [],
+                "rf": ["lag_log1p_flow"] if family in {"random_forest", "surge_logistic", "fusion"} else [],
             },
             "array_shapes": {
                 "raw_targets": list(scope.raw_targets.shape),

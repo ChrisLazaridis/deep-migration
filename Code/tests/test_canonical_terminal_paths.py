@@ -225,6 +225,11 @@ def test_canonical_terminal_selection_path_for_every_ordinary_family(
 def test_canonical_fusion_shared_paired_terminal_selection_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Publish both winners from the paired search with their prerequisite settings."""
+    from Tuning.neural_presets import FUSION_ARCHITECTURE
+    from Tuning.selection_registry import fusion_hpo_training_inputs
+
+    # 1. Run the bounded paired search with recorded prerequisite selections.
     config = _bounded_config(tmp_path, "fusion")
     parameters_by_trial = _install_bounded_runners(monkeypatch)
     write_selection_registry(
@@ -245,6 +250,7 @@ def test_canonical_fusion_shared_paired_terminal_selection_path(
         config, family="fusion", provider=SyntheticCutoffProvider(), device=None,
     )
 
+    # 2. Compare the condition winners, budgets, and full study protocol.
     fusion_root = canonical_hpo._study_root(config, "fusion", None)
     selection_path = fusion_root / "selection.json"
     payload = json.loads(selection_path.read_text(encoding="utf-8"))
@@ -271,6 +277,8 @@ def test_canonical_fusion_shared_paired_terminal_selection_path(
         assert registry["selections"][f"fusion:{condition}"]["selected_trial"] == selected_trial
         assert registry["selections"][f"fusion:{condition}"]["hpo_protocol"] == {
             "shared_study": True,
+            "fusion_architecture": FUSION_ARCHITECTURE,
+            "training_inputs": fusion_hpo_training_inputs(registry["selections"]),
             "joint_broad_objective": "mean(condition_score)",
             "tower_a_gather_impl": "vectorized_v1",
             "torch_determinism_policy": "deterministic_v2",

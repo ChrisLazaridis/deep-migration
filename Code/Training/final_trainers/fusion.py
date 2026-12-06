@@ -22,6 +22,7 @@ from Scientific_Protocol.final_features import FinalFeatureBundle
 from Scientific_Protocol.final_paths import FINAL_CUTOFF_YEAR
 from Scientific_Protocol.fusion_initialization import build_initialization_record
 from Scientific_Protocol.fusion_initialization import validate_pair_lineage
+from Scientific_Protocol.pairing import PairingLineage
 from Scientific_Protocol.model_io import (
     extract_final_fusion_state,
     extract_fusion_initial_student_state,
@@ -140,6 +141,22 @@ def build_fusion_model(
     device: str | torch.device,
     representation_knockout: str | None = None,
 ) -> GravityGatedNet:
+    """Construct the selected active Fusion modules from a Tower bundle.
+
+    Args:
+        selected: Typed shared Fusion configuration.
+        features: Final feature bundle supplying expert dimensions.
+        tower_bundle: Seed-local Tower initialization bundle.
+        condition: ``rolling`` or ``rf_distill``.
+        device: Model destination device.
+        representation_knockout: Optional Tower B or C removed from the model.
+
+    Returns:
+        A Fusion model whose state contains only active modules.
+
+    Raises:
+        ArtifactError: If selected configuration or tower bundle is invalid.
+    """
     if selected.family != "fusion_shared":
         raise ArtifactError("Fusion requires its typed selected configuration.")
     if condition not in {"rolling", "rf_distill"}:
@@ -157,6 +174,7 @@ def build_fusion_model(
             use_auxiliary_mse=True,
             tower_bundle=tower_bundle,
             representation_knockout=representation_knockout,
+            beta_max=float(params["beta_max"]),
             allow_detached_tower_a=True,
         ).to(device)
     except Exception as exc:
@@ -172,6 +190,19 @@ def materialize_fusion_rows(
     features: FinalFeatureBundle,
     device: str | torch.device,
 ) -> dict[str, np.ndarray]:
+    """Prepare target-free row inputs for the model's active Tower set.
+
+    Args:
+        model: Full or structurally ablated Fusion model.
+        features: Final feature bundle with causal historical features.
+        device: Device used for Tower A graph materialization.
+
+    Returns:
+        Ordered numpy row arrays containing active expert inputs and targets.
+
+    Raises:
+        ArtifactError: If no rows contain complete active Tower history.
+    """
     torch_device = torch.device(device)
     model.tower_a.eval()
     tower_a: dict[int, np.ndarray] = {}
@@ -182,21 +213,24 @@ def materialize_fusion_rows(
                 snapshot.edge_index.to(torch_device),
                 snapshot.edge_attr.to(torch_device),
             ).detach().cpu().numpy()
-    b_sequence = int(model.tower_sequence_lengths["tower_b"])
-    c_sequence = int(model.tower_sequence_lengths["tower_c"])
+    b_sequence = int(model.tower_sequence_lengths.get("tower_b", 0))
+    c_sequence = int(model.tower_sequence_lengths.get("tower_c", 0))
     base = {key: np.asarray(value) for key, value in features.fusion_rows.items()}
     keep = base["target_index"] >= max(5, b_sequence, c_sequence)
     if not np.any(keep):
         raise ArtifactError("Fusion has no rows with complete selected tower histories.")
     data = {key: value[keep] for key, value in base.items()}
-    blocks: dict[str, list[np.ndarray]] = {
-        key: [] for key in (
-            "z_a_src", "z_a_dst", "be_src", "bc_src", "bs_src",
-            "be_dst", "bc_dst", "bs_dst", "c_stat", "c_dyn",
-            "tower_a_snapshot_index", "tower_a_source_index",
-            "tower_a_destination_index",
-        )
-    }
+    block_names = [
+        "z_a_src", "z_a_dst", "tower_a_snapshot_index",
+        "tower_a_source_index", "tower_a_destination_index",
+    ]
+    if "tower_b" in model.active_towers:
+        block_names.extend((
+            "be_src", "bc_src", "bs_src", "be_dst", "bc_dst", "bs_dst",
+        ))
+    if "tower_c" in model.active_towers:
+        block_names.extend(("c_stat", "c_dyn"))
+    blocks: dict[str, list[np.ndarray]] = {key: [] for key in block_names}
     for target_index in np.unique(data["target_index"]).astype(int):
         selected_rows = np.flatnonzero(data["target_index"] == target_index)
         sources = data["source_idx"][selected_rows].astype(int)
@@ -204,23 +238,25 @@ def materialize_fusion_rows(
         embedding = tower_a[target_index - 1]
         blocks["z_a_src"].append(embedding[sources])
         blocks["z_a_dst"].append(embedding[destinations])
-        for short, feature_key in (
-            ("be", "x_econ"), ("bc", "x_conf"), ("bs", "x_soc")
-        ):
-            branch = np.asarray(features.tower_b[feature_key])
-            blocks[f"{short}_src"].append(
-                branch[sources, target_index - b_sequence:target_index]
+        if "tower_b" in model.active_towers:
+            for short, feature_key in (
+                ("be", "x_econ"), ("bc", "x_conf"), ("bs", "x_soc")
+            ):
+                branch = np.asarray(features.tower_b[feature_key])
+                blocks[f"{short}_src"].append(
+                    branch[sources, target_index - b_sequence:target_index]
+                )
+                blocks[f"{short}_dst"].append(
+                    branch[destinations, target_index - b_sequence:target_index]
+                )
+        if "tower_c" in model.active_towers:
+            blocks["c_stat"].append(features.tower_c_static[sources, destinations])
+            blocks["c_dyn"].append(
+                features.tower_c_dynamic[
+                    sources, destinations,
+                    target_index - c_sequence:target_index, :
+                ]
             )
-            blocks[f"{short}_dst"].append(
-                branch[destinations, target_index - b_sequence:target_index]
-            )
-        blocks["c_stat"].append(features.tower_c_static[sources, destinations])
-        blocks["c_dyn"].append(
-            features.tower_c_dynamic[
-                sources, destinations,
-                target_index - c_sequence:target_index, :
-            ]
-        )
         blocks["tower_a_snapshot_index"].append(
             np.full(len(selected_rows), target_index - 1, dtype=np.int64)
         )
@@ -339,6 +375,61 @@ def build_final_fusion_initialization(
     return record, rows
 
 
+def architecture_matched_fusion_initialization(
+    *,
+    model: GravityGatedNet,
+    initialization: Mapping[str, Any],
+    tower_bundle: Mapping[str, Any],
+    seed: int,
+    representation_knockout: str | None,
+) -> dict[str, Any]:
+    """Derive a deterministic student lineage for the model's active topology.
+
+    The caller must seed the model construction with ``seed`` before passing it
+    here. Full models retain the shared parent student state; knockouts record
+    their shape-matched heads while reusing the parent's sample and RNG plans.
+
+    Args:
+        model: Seeded full or structurally ablated Fusion model.
+        initialization: Parent initialization, including sampler and RNG plans.
+        tower_bundle: Seed-local Tower state bundle shared with the parent.
+        seed: Final fit seed used to instantiate ``model``.
+        representation_knockout: Removed Tower B or C, or None for full Fusion.
+
+    Returns:
+        Initialization mapping with state tensors, [parameter shape], and the
+        lineage hashes required to validate this model's checkpoint.
+
+    Raises:
+        ArtifactError: If the parent initialization or knockout identity differs.
+    """
+    if int(initialization.get("seed", -1)) != int(seed):
+        raise ArtifactError("Fusion initialization seed mismatch.")
+    if initialization.get("tower_bundle_hash") != tower_bundle.get("bundle_hash"):
+        raise ArtifactError("Fusion initialization/TowerStateBundle mismatch.")
+    if model.representation_knockout != representation_knockout:
+        raise ArtifactError("Fusion model and initialization knockout differ.")
+    effective = dict(initialization)
+    if representation_knockout is None:
+        return effective
+    if representation_knockout not in KNOCKOUT_TOWERS:
+        raise ArtifactError("Unknown Fusion representation knockout.")
+    state = extract_fusion_initial_student_state(model)
+    lineage = PairingLineage.create(
+        state=state,
+        tower_bundle_hash=str(tower_bundle["bundle_hash"]),
+        sampler_plan=initialization["sampler_plan"],
+        seed=int(seed),
+        lineage_namespace=f"ablation:{representation_knockout}",
+    )
+    effective.update({
+        "state": state,
+        "initial_student_state_hash": lineage.initial_student_state_hash,
+        "pairing_lineage_id": lineage.pairing_lineage_id,
+    })
+    return effective
+
+
 def _batch_indices(order: np.ndarray) -> list[np.ndarray]:
     sizes = batch_partition_sizes(len(order))
     offsets = np.cumsum((0, *sizes))
@@ -353,11 +444,29 @@ def _tensor_batch(
     tower_a_snapshots: Sequence[Any],
     probabilistic_features: np.ndarray,
     condition_reference_log: np.ndarray,
+    active_towers: Sequence[str] = ("tower_a", "tower_b", "tower_c"),
 ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
-    feature_keys = (
-        "z_a_src", "z_a_dst", "be_src", "bc_src", "bs_src",
-        "be_dst", "bc_dst", "bs_dst", "c_stat", "c_dyn",
-    )
+    """Tensorize selected rows for exactly the present Tower modules.
+
+    Args:
+        data: Materialized final Fusion rows.
+        selected: Selected row indexes, [batch_size].
+        device: Destination torch device.
+        tower_a_snapshots: Graph snapshots required by the active Tower A.
+        probabilistic_features: Four reference features, [rows, 4].
+        condition_reference_log: Residual anchor values, [rows].
+        active_towers: Ordered active family names, A/B/C.
+
+    Returns:
+        Feature and target tensor mappings on ``device``.
+    """
+    feature_keys = ["z_a_src", "z_a_dst"]
+    if "tower_b" in active_towers:
+        feature_keys.extend((
+            "be_src", "bc_src", "bs_src", "be_dst", "bc_dst", "bs_dst",
+        ))
+    if "tower_c" in active_towers:
+        feature_keys.extend(("c_stat", "c_dyn"))
     batch = {
         key: torch.as_tensor(
             data[key][selected], dtype=torch.float32, device=device,
@@ -438,6 +547,34 @@ def train_final_fusion_condition(
     representation_knockout: str | None = None,
     training_log_condition: str | None = None,
 ) -> FixedTrainingResult:
+    """Train a paired Fusion condition with only its active Tower modules.
+
+    Args:
+        condition: ``rolling`` or ``rf_distill`` parent condition.
+        seed: Final model seed.
+        selected: Typed selected Fusion configuration.
+        initialization: Parent sample and randomness plan.
+        tower_bundle: Seed-local source states for active Towers.
+        features: Final preprocessed feature bundle.
+        rows: Materialized final training rows.
+        epoch_budget: Selected post-burn-in budget for this condition.
+        checkpoint_path: Destination for the model checkpoint.
+        manifest_path: Destination for completion metadata.
+        provenance: Data and fit provenance fields.
+        device: Training device.
+        teacher_frame: Causal RF teacher rows required by distillation.
+        teacher_hash: Immutable teacher ledger identity.
+        selected_rf_config_hash: RF teacher configuration identity.
+        test_burn_in_epochs: Fixture-only burn-in override.
+        representation_knockout: Optional Tower B or C removed from the fit.
+        training_log_condition: Optional registry condition override.
+
+    Returns:
+        Fixed-training result, checkpoint state, and final manifest.
+
+    Raises:
+        ArtifactError: If lineage, replay inputs, training, or state is invalid.
+    """
     if condition not in {"rolling", "rf_distill"}:
         raise ArtifactError("Unknown final Fusion condition.")
     if representation_knockout is not None and representation_knockout not in KNOCKOUT_TOWERS:
@@ -459,12 +596,12 @@ def train_final_fusion_condition(
         condition=condition, device=torch_device,
         representation_knockout=representation_knockout,
     )
-    if int(initialization.get("seed", -1)) != seed:
-        raise ArtifactError("Fusion initialization seed mismatch.")
-    if initialization.get("tower_bundle_hash") != tower_bundle.get("bundle_hash"):
-        raise ArtifactError("Fusion initialization/TowerStateBundle mismatch.")
+    effective_initialization = architecture_matched_fusion_initialization(
+        model=model, initialization=initialization, tower_bundle=tower_bundle,
+        seed=seed, representation_knockout=representation_knockout,
+    )
     try:
-        strict_load_fusion_initial_student_state(model, initialization["state"])
+        strict_load_fusion_initial_student_state(model, effective_initialization["state"])
     except Exception as exc:
         raise ArtifactError(f"Fusion initial student state is incompatible: {exc}") from exc
     sampler = initialization.get("sampler_plan")
@@ -496,42 +633,54 @@ def train_final_fusion_condition(
         condition=condition, rows=rows,
     )
 
-    decoder_parameters = [
-        *model.gate.parameters(), *model.head.parameters(),
-        *model.auxiliary_head.parameters(),
-    ]
-    tower_a_parameters = list(model.tower_a.parameters())
-    tower_b_parameters = list(model.tower_b.parameters())
-    tower_c_parameters = list(model.tower_c.parameters())
+    # 1. Register only active Towers; the residual and prediction heads share
+    # the structural model dimensions selected above.
+    decoder_parameters = [*model.head.parameters(), *model.auxiliary_head.parameters()]
+    if hasattr(model, "gate"):
+        decoder_parameters.extend(model.gate.parameters())
+    tower_parameters = {
+        family: list(getattr(model, family).parameters())
+        for family in model.active_towers
+    }
     fusion_parameters = [
         *decoder_parameters,
-        *model.fusion_norm_a.parameters(), *model.fusion_norm_b.parameters(),
-        *model.fusion_norm_c.parameters(), *model.tower_a_projection.parameters(),
+        *(
+            parameter
+            for family in model.active_towers
+            for parameter in getattr(model, f"fusion_norm_{family[-1]}").parameters()
+        ),
+        *model.tower_a_projection.parameters(),
         model.beta_logit,
     ]
+    optimizer_groups = [
+        {
+            "name": family,
+            "params": parameters,
+            "lr": float(selected.parameters[f"{family}_lr"]),
+        }
+        for family, parameters in tower_parameters.items()
+    ]
+    optimizer_groups.append({
+        "name": "fusion", "params": fusion_parameters,
+        "lr": float(selected.parameters["fusion_lr"]),
+    })
     optimizer = torch.optim.Adam(
-        [
-            {"name": "tower_a", "params": tower_a_parameters, "lr": float(selected.parameters["tower_a_lr"])},
-            {"name": "tower_b", "params": tower_b_parameters, "lr": float(selected.parameters["tower_b_lr"])},
-            {"name": "tower_c", "params": tower_c_parameters, "lr": float(selected.parameters["tower_c_lr"])},
-            {"name": "fusion", "params": fusion_parameters, "lr": float(selected.parameters["fusion_lr"])},
-        ],
-        weight_decay=float(selected.parameters["weight_decay"]),
+        optimizer_groups, weight_decay=float(selected.parameters["weight_decay"]),
     )
     scheduler = None
     post_enabled = False
     history: list[Mapping[str, Any]] = []
     task_counts: list[int] = []
     knockout_diagnostics: Mapping[str, Any] | None = None
+    # 2. Replay the parent sample schedule while fitting active modules only.
     for total_epoch in range(1, total_epochs + 1):
         in_burn_in = total_epoch <= burn_in
         for parameter in decoder_parameters:
             parameter.requires_grad = not in_burn_in
         for parameter in (
-            *tower_a_parameters, *tower_b_parameters, *tower_c_parameters,
-            *model.fusion_norm_a.parameters(), *model.fusion_norm_b.parameters(),
-            *model.fusion_norm_c.parameters(), *model.tower_a_projection.parameters(),
-            model.beta_logit,
+            *(parameter for values in tower_parameters.values() for parameter in values),
+            *(parameter for family in model.active_towers for parameter in getattr(model, f"fusion_norm_{family[-1]}").parameters()),
+            *model.tower_a_projection.parameters(), model.beta_logit,
         ):
             parameter.requires_grad = True
         if not in_burn_in and not post_enabled:
@@ -546,7 +695,8 @@ def train_final_fusion_condition(
             raise ArtifactError("Fusion replay permutation is invalid.")
         model.train()
         if in_burn_in:
-            model.gate.eval()
+            if hasattr(model, "gate"):
+                model.gate.eval()
             model.head.eval()
             model.auxiliary_head.eval()
         epoch_losses = []
@@ -571,6 +721,7 @@ def train_final_fusion_condition(
                 tower_a_snapshots=features.tower_a_snapshots,
                 probabilistic_features=probabilistic,
                 condition_reference_log=condition_reference,
+                active_towers=model.active_towers,
             )
             prediction, weights, auxiliary = model(batch)
             if representation_knockout is not None:
@@ -579,13 +730,12 @@ def train_final_fusion_condition(
                     not isinstance(current_diagnostics, Mapping)
                     or current_diagnostics.get("component")
                     != representation_knockout
-                    or current_diagnostics.get(
-                        "applied_immediately_before_gate"
-                    )
-                    is not True
+                    or current_diagnostics.get("removed_from_model") is not True
+                    or representation_knockout in current_diagnostics.get("active_towers", ())
+                    or hasattr(model, representation_knockout)
                 ):
                     raise ArtifactError(
-                        "Fusion representation knockout was not applied before the gate."
+                        "Fusion representation knockout remains in the fitted model."
                     )
             prediction = prediction.reshape(-1)
             target_residual = (
@@ -631,26 +781,26 @@ def train_final_fusion_condition(
                     kd_lambda=float(selected.parameters["kd_coefficient"]),
                 )
                 tasks = append_available_kd_task(tasks, kd_loss)
-            entropy = model.get_attention_entropy(weights)
-            if (
-                not all(torch.isfinite(task).all() for task in tasks)
-                or not torch.isfinite(entropy)
-            ):
+            if not all(torch.isfinite(task).all() for task in tasks):
                 raise ArtifactError("Fusion training produced a non-finite loss.")
-            entropy_penalty = (
-                -float(selected.parameters["entropy_coefficient"]) * entropy
-            )
-            entropy_penalty.backward(retain_graph=True)
-            entropy_gradients = {
-                name: None if parameter.grad is None else parameter.grad.detach().clone()
-                for name, parameter in model.named_parameters()
-            }
+            entropy_gradients = {}
+            if hasattr(model, "gate"):
+                entropy = model.get_attention_entropy(weights)
+                if not torch.isfinite(entropy):
+                    raise ArtifactError("Fusion attention entropy is non-finite.")
+                (-float(selected.parameters["entropy_coefficient"]) * entropy).backward(
+                    retain_graph=True
+                )
+                entropy_gradients = {
+                    name: None if parameter.grad is None else parameter.grad.detach().clone()
+                    for name, parameter in model.named_parameters()
+                }
             optimizer.zero_grad(set_to_none=False)
             apply_cagrad(
                 model, tasks, alpha=float(selected.parameters["cagrad_alpha"]),
             )
             for name, parameter in model.named_parameters():
-                gradient = entropy_gradients[name]
+                gradient = entropy_gradients.get(name)
                 if gradient is not None and parameter.requires_grad:
                     if parameter.grad is None:
                         parameter.grad = gradient
@@ -673,6 +823,7 @@ def train_final_fusion_condition(
             "batch_count": len(batches),
             "finite_assertions_passed": True,
         })
+    # 3. Publish architecture-specific state and diagnostics for strict reload.
     if representation_knockout is not None:
         current_diagnostics = model.last_representation_knockout_diagnostics
         if not isinstance(current_diagnostics, Mapping):
@@ -681,7 +832,7 @@ def train_final_fusion_condition(
     checkpoint = Path(checkpoint_path)
     checkpoint_payload = extract_final_fusion_state(
         model, condition=condition, seed=seed, tower_bundle=tower_bundle,
-        initial_student_state_hash=initialization["initial_student_state_hash"],
+        initial_student_state_hash=effective_initialization["initial_student_state_hash"],
         shared_config_hash=selected.selected_parameters_hash,
     )
     checkpoint_hash = write_model(checkpoint, checkpoint_payload)
@@ -734,10 +885,11 @@ def train_final_fusion_condition(
         "no_validation_assertion": True,
         "no_test_assertion": True,
         "tower_bundle_hash": initialization["tower_bundle_hash"],
-        "initial_student_state_hash": initialization["initial_student_state_hash"],
+        "initial_student_state_hash": effective_initialization["initial_student_state_hash"],
         "sampler_plan_hash": initialization["sampler_plan_hash"],
         "randomness_plan_hash": initialization["randomness_plan_hash"],
-        "pairing_lineage_id": initialization["pairing_lineage_id"],
+        "pairing_lineage_id": effective_initialization["pairing_lineage_id"],
+        "parent_pairing_lineage_id": initialization["pairing_lineage_id"],
         "pairing_validation_status": "validated",
         "teacher_ledger_hash": teacher_hash if condition == "rf_distill" else None,
         "comparison_included": True,
@@ -765,7 +917,7 @@ def train_final_fusion_condition(
             "sampler_replayed": True,
             "randomness_replayed": True,
             "burn_in_shared_frozen": True,
-            "optimizer_groups": ["tower_a", "tower_b", "tower_c", "fusion"],
+            "optimizer_groups": [*model.active_towers, "fusion"],
             "representation_knockout_component": representation_knockout,
             "representation_knockout_diagnostics": knockout_diagnostics,
         },
@@ -773,8 +925,9 @@ def train_final_fusion_condition(
         "representation_knockout_semantics": (
             None
             if representation_knockout is None
-            else "zeros_like_immediately_before_gate"
+            else "tower_absent_from_model"
         ),
+        "active_towers": list(model.active_towers),
         **log_refs,
         "checkpoint_sha256": checkpoint_hash,
         "test_fixture": provenance.get("test_fixture") is True,

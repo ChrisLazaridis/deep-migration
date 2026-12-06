@@ -27,6 +27,7 @@ PRINCIPAL_COMPARISON_FAMILIES = (
     "gm_large",
     *MINAKAWA_FAMILIES,
     "random_forest",
+    "surge_logistic",
 )
 PARENT_FUSION_CONDITIONS = ("rolling", "rf_distill")
 KNOCKOUT_TOWERS = ("tower_b", "tower_c")
@@ -36,6 +37,7 @@ KNOCKOUT_CONDITIONS = tuple(
     for tower in KNOCKOUT_TOWERS
 )
 SURGE_THRESHOLD = 0.35
+SURGE_PROBABILITY_THRESHOLD = 0.5
 METRIC_DEFINITION_VERSION = "scientific_evaluation_metrics_v2"
 
 
@@ -52,10 +54,10 @@ class ModelIdentity:
     def key(self) -> str:
         seed_value = (
             "seed_invariant"
-            if self.family == "gm_large"
-            and self.condition == "comparison"
-            and self.seed is None
-            and self.seed_invariant
+            if self.seed is None and self.seed_invariant and (
+                (self.family == "gm_large" and self.condition == "comparison")
+                or (self.family == "surge_logistic" and self.condition == "final")
+            )
             else "deterministic" if self.seed is None else str(int(self.seed))
         )
         return f"{self.family}:{self.condition}:{seed_value}"
@@ -64,10 +66,10 @@ class ModelIdentity:
     def slug(self) -> str:
         seed_value = (
             "seed_invariant"
-            if self.family == "gm_large"
-            and self.condition == "comparison"
-            and self.seed is None
-            and self.seed_invariant
+            if self.seed is None and self.seed_invariant and (
+                (self.family == "gm_large" and self.condition == "comparison")
+                or (self.family == "surge_logistic" and self.condition == "final")
+            )
             else "deterministic" if self.seed is None else str(int(self.seed))
         )
         return f"{self.family}__{self.condition}__{seed_value}"
@@ -83,11 +85,17 @@ class ModelIdentity:
 
 
 def comparison_identities() -> tuple[ModelIdentity, ...]:
+    """Return the locked comparison roster with deterministic classifiers.
+
+    Returns:
+        Seed-specific comparison models and seed-invariant GM and surge models.
+    """
     values: list[ModelIdentity] = []
     for family in STOCHASTIC_COMPARISON_FAMILIES:
         values.extend(
             ModelIdentity(family, "final", seed, False) for seed in FINAL_SEEDS
         )
+    values.append(ModelIdentity("surge_logistic", "final", None, True))
     values.append(ModelIdentity("gm_large", "comparison", None, True))
     return tuple(values)
 

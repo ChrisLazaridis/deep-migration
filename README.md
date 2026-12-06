@@ -88,7 +88,7 @@ uv run pytest -q
 
 Data-dependent validation and full experiment execution additionally require the datasets/artifacts described in [`DATA.md`](DATA.md).
 
-Full HPO and rolling training are computationally intensive and benefit from a CUDA-capable GPU.
+See the [experiment runner guide](Run_Management/OECD_Temporal_Migration/README.md) for the comparison HPO, optional neural HPO, rolling training, evaluation, and DGX CUDA check.
 
 ## Repository Structure
 

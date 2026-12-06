@@ -54,7 +54,7 @@ from Comparison.registry import (
 
 
 class RepositoryKnockoutBackend:
-    """Replay Plan-2 Fusion training with exactly one pre-gate zero mask."""
+    """Replay Plan-2 Fusion inputs with one Tower removed from each fit."""
 
     def __init__(
         self,
@@ -149,6 +149,17 @@ class RepositoryKnockoutBackend:
         }
 
     def validate_only(self, *, requested_device: str) -> dict[str, Any]:
+        """Check every parent/knockout topology before writing fit artifacts.
+
+        Args:
+            requested_device: Device requested for constructor validation.
+
+        Returns:
+            Validation report for both parent conditions and B/C knockouts.
+
+        Raises:
+            ArtifactError: If any knockout retains its excluded Tower module.
+        """
         scope, features = self._prepare()
         device = resolve_final_device(requested_device)
         for seed in FINAL_SEEDS:
@@ -163,7 +174,13 @@ class RepositoryKnockoutBackend:
                         device=device.resolved_device,
                         representation_knockout=tower,
                     )
-                    if model.representation_knockout != tower:
+                    if (
+                        model.representation_knockout != tower
+                        or tower in model.active_towers
+                        or hasattr(model, tower)
+                        or hasattr(model, f"fusion_norm_{tower[-1]}")
+                        or hasattr(model, "gate")
+                    ):
                         raise ArtifactError("Canonical Fusion rejected the knockout contract.")
         return {
             "schema_version": "scientific_knockout_validation_v1",
@@ -175,7 +192,7 @@ class RepositoryKnockoutBackend:
             ],
             "seeds": list(FINAL_SEEDS),
             "fit_count": len(PARENT_FUSION_CONDITIONS) * len(KNOCKOUT_TOWERS) * len(FINAL_SEEDS),
-            "sole_difference": "zeros_like selected tower representation immediately before gate",
+            "sole_difference": "selected tower, normalization and representation absent from model",
             "scope_data_hash": scope.data_hash,
             "feature_hash": features.feature_hash,
             "device_policy": device.to_dict(),
@@ -397,6 +414,26 @@ class RepositoryKnockoutBackend:
         run_identity_hash: str,
         teacher_frame: pd.DataFrame | None,
     ) -> dict[str, Any]:
+        """Fit or validate one architecture-matched structural ablation.
+
+        Args:
+            parent: ``rolling`` or ``rf_distill`` principal condition.
+            tower: Tower B or C removed from this model.
+            seed: Seed shared with the matching parent fit.
+            scope: Final causal data scope.
+            features: Final feature bundle with source rows and Tower inputs.
+            rows: Parent-aligned Fusion row inventory.
+            tower_bundle: Seed-local retained-Tower initialization bundle.
+            requested_device: Validated runtime device.
+            run_identity_hash: Frozen identity of the knockout run.
+            teacher_frame: Causal RF teacher rows for distillation only.
+
+        Returns:
+            Published manifest for the completed knockout fit.
+
+        Raises:
+            ArtifactError: If the parent, fit, or artifact contract is invalid.
+        """
         checkpoint = self.layout.knockout_checkpoint(parent, tower, seed)
         manifest_path = self.layout.knockout_manifest(parent, tower, seed)
         condition = f"{parent}_knockout_{tower}"
@@ -476,12 +513,15 @@ class RepositoryKnockoutBackend:
             training_log_condition=condition,
         )
         parent_manifest = self._parent_manifest(parent, seed)
-        masked_hash = tower_bundle["tower_records"][tower]["checkpoint_sha256"]
         ablation_lineage = sha256_json(
             {
                 "parent_pairing_lineage_id": parent_entry["pairing_lineage_id"],
                 "parent_model_identity": f"fusion:{parent}:{seed}",
                 "representation_knockout_component": tower,
+                "ablation_pairing_lineage_id": result.manifest["pairing_lineage_id"],
+                "initial_student_state_hash": result.manifest[
+                    "initial_student_state_hash"
+                ],
             }
         )
         payload = {
@@ -500,12 +540,13 @@ class RepositoryKnockoutBackend:
             "final_epoch_budget": int(epoch_budget),
             "feature_hash": parent_manifest["preprocessor_hash"],
             "representation_knockout_component": tower,
-            "representation_knockout_semantics": "zeros_like_immediately_before_gate",
-            "masked_tower_state_hash": masked_hash,
-            "pairing_lineage_id": parent_entry["pairing_lineage_id"],
+            "representation_knockout_semantics": "tower_absent_from_model",
+            "active_towers": list(result.manifest["active_towers"]),
+            "parent_pairing_lineage_id": parent_entry["pairing_lineage_id"],
+            "pairing_lineage_id": result.manifest["pairing_lineage_id"],
             "ablation_pairing_lineage_id": ablation_lineage,
             "tower_bundle_hash": parent_entry["tower_bundle_hash"],
-            "initial_student_state_hash": parent_entry[
+            "initial_student_state_hash": result.manifest[
                 "initial_student_state_hash"
             ],
             "sampler_plan_hash": parent_entry["sampler_plan_hash"],

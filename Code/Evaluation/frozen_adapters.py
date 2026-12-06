@@ -20,7 +20,11 @@ from Scientific_Protocol.model_io import (
     strict_load_final_fusion_state,
 )
 from Scientific_Protocol.preprocessing import FittedPreprocessorBundle
-from Training.final_trainers.fusion import build_fusion_model
+from Training.final_trainers.fusion import (
+    architecture_matched_fusion_initialization,
+    build_fusion_model,
+)
+from Training.fusion_trainer import isolated_rng
 
 from Comparison.features import (
     GM_BASE_COLUMNS,
@@ -342,6 +346,17 @@ class FrozenAdapterFactory:
         return path
 
     def create(self, descriptor: ModelDescriptor) -> Any:
+        """Construct an inference adapter and strictly load its frozen state.
+
+        Args:
+            descriptor: Registry-backed model and checkpoint identity.
+
+        Returns:
+            Family-specific adapter ready for prediction.
+
+        Raises:
+            ArtifactError: If the checkpoint or architecture does not match.
+        """
         if descriptor.artifact_kind == "deterministic_rule_spec":
             return DeterministicBaselineAdapter(descriptor, self.capability)
         if descriptor.artifact_kind != "learned_checkpoint":
@@ -377,19 +392,29 @@ class FrozenAdapterFactory:
         parent = str(entry.get("parent_condition", descriptor.condition))
         knockout = entry.get("representation_knockout_component")
         bundle = self._materialized_bundle(seed)
-        model = build_fusion_model(
-            selected=self.intake.fusion_selected,
-            features=self.historical_features,
-            tower_bundle=bundle,
-            condition=parent,
-            device=self.device,
-            representation_knockout=knockout,
-        )
+        with isolated_rng(
+            seed, require_cuda_workspace=self.device.type == "cuda",
+        ):
+            model = build_fusion_model(
+                selected=self.intake.fusion_selected,
+                features=self.historical_features,
+                tower_bundle=bundle,
+                condition=parent,
+                device=self.device,
+                representation_knockout=knockout,
+            )
+            effective_initialization = architecture_matched_fusion_initialization(
+                model=model,
+                initialization=self.intake.initializations[seed],
+                tower_bundle=bundle,
+                seed=seed,
+                representation_knockout=knockout,
+            )
         checkpoint = load_model(checkpoint_path)
         strict_load_final_fusion_state(
             model,
             checkpoint,
-            initialization=self.intake.initializations[seed],
+            initialization=effective_initialization,
             tower_bundle=bundle,
             condition=parent,
             seed=seed,

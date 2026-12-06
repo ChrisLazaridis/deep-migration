@@ -59,7 +59,21 @@ def aggregate_seed_metrics(
     incomplete_conditions: set[tuple[str, str]] | None = None,
     allow_incomplete: bool = False,
 ) -> pd.DataFrame:
-    """Long-format summaries with exact-five scientific coverage semantics."""
+    """Summarize stochastic metrics by seed and seed-invariant metrics directly.
+
+    Args:
+        frames: Publication metric frames with family, condition, and seed metadata.
+        test_fixture: Permit the subset of seeds declared by a fixture.
+        incomplete_conditions: Optional family/condition pairs to skip.
+        allow_incomplete: Emit coverage status for missing stochastic seeds.
+
+    Returns:
+        Long-format metrics with means, sample SDs, and run counts.
+
+    Raises:
+        ArtifactError: If metric inputs or seed/identity coverage are inconsistent.
+    """
+    # 1. Identify metric values and group dimensions in the publication rows.
     combined = pd.concat([frame.copy() for frame in frames], ignore_index=True)
     if combined.empty:
         raise ArtifactError("Seed aggregation received no metric rows.")
@@ -73,6 +87,7 @@ def aggregate_seed_metrics(
     if not metric_columns:
         raise ArtifactError("Seed aggregation found no numeric metric columns.")
     rows: list[dict] = []
+    # 2. Validate each family's seed inventory and deterministic artifact kinds.
     family_groups = combined.groupby(
         ["Model_Family", "Condition"], sort=True, dropna=False
     )
@@ -89,10 +104,11 @@ def aggregate_seed_metrics(
         )
         if invariant:
             rule_kinds = set(family_frame.get("Artifact_Kind", pd.Series("learned_checkpoint", index=family_frame.index)).astype(str))
+            classifier = family == "surge_logistic" and rule_kinds == {"learned_classifier_checkpoint"}
             if seeds or (
-                family != "gm_large" and rule_kinds != {"deterministic_rule_spec"}
+                family != "gm_large" and not classifier and rule_kinds != {"deterministic_rule_spec"}
             ):
-                raise ArtifactError("Seed-invariant entries must be declared deterministic rules.")
+                raise ArtifactError("Seed-invariant entries must be declared deterministic rules or learned classifiers.")
         elif not test_fixture and not allow_incomplete and seeds != list(FINAL_SEEDS):
             raise ArtifactError(
                 f"{family}/{condition} lacks exact stochastic seeds {list(FINAL_SEEDS)}."
@@ -101,6 +117,7 @@ def aggregate_seed_metrics(
             raise ArtifactError(
                 f"{family}/{condition} fixture seeds are outside the locked inventory."
             )
+        # 3. Publish each metric cell with its exact seed coverage.
         for group_key, group in family_frame.groupby(
             [
                 column

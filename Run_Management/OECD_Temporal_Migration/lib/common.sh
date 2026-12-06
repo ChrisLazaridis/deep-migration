@@ -59,10 +59,18 @@ managed_python() {
 
     local mask=""
     local cublas_workspace_config=""
+    local -a cpu_environment_unset=(
+        -u CUDA_VISIBLE_DEVICES -u CUDA_DEVICE_ORDER -u CUBLAS_WORKSPACE_CONFIG
+        -u NVIDIA_VISIBLE_DEVICES
+        -u SINGULARITYENV_CUDA_VISIBLE_DEVICES -u SINGULARITYENV_CUDA_DEVICE_ORDER
+        -u APPTAINERENV_CUDA_VISIBLE_DEVICES -u APPTAINERENV_CUDA_DEVICE_ORDER
+    )
     local -a singularity_args=(exec --cleanenv)
     if [[ "$device" == cuda:* ]]; then
         singularity_args+=(--nv)
-        if [[ -n "${CUDA_VISIBLE_DEVICES+x}" ]]; then
+        if [[ "$DGX_GPU_POLICY" == "1" ]]; then
+            mask="$DGX_GPU_UUID"
+        elif [[ -n "${CUDA_VISIBLE_DEVICES+x}" ]]; then
             mask="$CUDA_VISIBLE_DEVICES"
         else
             mask="${SINGULARITYENV_CUDA_VISIBLE_DEVICES:-$PHYSICAL_GPU}"
@@ -80,7 +88,6 @@ managed_python() {
         "PYTHONPATH=$PYTHONPATH"
         "PYTHONUNBUFFERED=1"
         "PYTHONDONTWRITEBYTECODE=1"
-        "CUDA_VISIBLE_DEVICES=$mask"
         "TMPDIR=$job_dir/tmp" "TMP=$job_dir/tmp" "TEMP=$job_dir/tmp"
         "XDG_CACHE_HOME=$job_dir/xdg-cache"
         "TORCH_HOME=$job_dir/torch-cache"
@@ -94,7 +101,24 @@ managed_python() {
         "NUMEXPR_NUM_THREADS=${NUMEXPR_NUM_THREADS:-2}"
     )
     if [[ "$device" == cuda:* ]]; then
-        runtime_env+=("CUBLAS_WORKSPACE_CONFIG=$cublas_workspace_config")
+        runtime_env+=(
+            "CUDA_VISIBLE_DEVICES=$mask"
+            "CUBLAS_WORKSPACE_CONFIG=$cublas_workspace_config"
+        )
+        if [[ -n "${CUDA_DEVICE_ORDER:-}" ]]; then
+            runtime_env+=("CUDA_DEVICE_ORDER=$CUDA_DEVICE_ORDER")
+        fi
+        if [[ "$DGX_GPU_POLICY" == "1" ]]; then
+            runtime_env+=(
+                "SINGULARITYENV_CUDA_VISIBLE_DEVICES=$mask"
+                "SINGULARITYENV_CUDA_DEVICE_ORDER=$CUDA_DEVICE_ORDER"
+                "NVIDIA_VISIBLE_DEVICES=$NVIDIA_VISIBLE_DEVICES"
+                "APPTAINERENV_CUDA_VISIBLE_DEVICES=$mask"
+                "APPTAINERENV_CUDA_DEVICE_ORDER=$CUDA_DEVICE_ORDER"
+            )
+        fi
+    else
+        runtime_env+=("CUDA_VISIBLE_DEVICES=")
     fi
 
     if [[ "$EXECUTION_BACKEND" == local ]]; then
@@ -106,7 +130,7 @@ managed_python() {
         if [[ "$device" == cuda:* ]]; then
             env "${runtime_env[@]}" "$PYTHON_BIN" "$@"
         else
-            env -u CUBLAS_WORKSPACE_CONFIG "${runtime_env[@]}" "$PYTHON_BIN" "$@"
+            env "${cpu_environment_unset[@]}" "${runtime_env[@]}" "$PYTHON_BIN" "$@"
         fi
         return
     fi
@@ -119,10 +143,24 @@ managed_python() {
     singularity_args+=(
         --bind "$PROJECT_ROOT:$PROJECT_ROOT"
         --bind "$TMP_ROOT:$TMP_ROOT"
-        --env "SINGULARITYENV_CUDA_VISIBLE_DEVICES=$mask"
     )
     if [[ "$device" == cuda:* ]]; then
-        singularity_args+=(--env "CUBLAS_WORKSPACE_CONFIG=$cublas_workspace_config")
+        singularity_args+=(
+            --env "CUDA_VISIBLE_DEVICES=$mask"
+            --env "CUBLAS_WORKSPACE_CONFIG=$cublas_workspace_config"
+        )
+        if [[ -n "${CUDA_DEVICE_ORDER:-}" ]]; then
+            singularity_args+=(--env "CUDA_DEVICE_ORDER=$CUDA_DEVICE_ORDER")
+        fi
+        if [[ "$DGX_GPU_POLICY" == "1" ]]; then
+            singularity_args+=(
+                --env "NVIDIA_VISIBLE_DEVICES=$NVIDIA_VISIBLE_DEVICES"
+                --env "SINGULARITYENV_CUDA_VISIBLE_DEVICES=$mask"
+                --env "SINGULARITYENV_CUDA_DEVICE_ORDER=$CUDA_DEVICE_ORDER"
+                --env "APPTAINERENV_CUDA_VISIBLE_DEVICES=$mask"
+                --env "APPTAINERENV_CUDA_DEVICE_ORDER=$CUDA_DEVICE_ORDER"
+            )
+        fi
     fi
     if [[ -n "${EXTRA_BINDS:-}" ]]; then
         local bind_spec
@@ -137,8 +175,6 @@ managed_python() {
         "PYTHONPATH=$PYTHONPATH"
         "PYTHONUNBUFFERED=1"
         "PYTHONDONTWRITEBYTECODE=1"
-        "CUDA_VISIBLE_DEVICES=$mask"
-        "SINGULARITYENV_CUDA_VISIBLE_DEVICES=$mask"
         "TMPDIR=$job_dir/tmp" "TMP=$job_dir/tmp" "TEMP=$job_dir/tmp"
         "XDG_CACHE_HOME=$job_dir/xdg-cache"
         "TORCH_HOME=$job_dir/torch-cache"
@@ -152,11 +188,33 @@ managed_python() {
         "NUMEXPR_NUM_THREADS=${NUMEXPR_NUM_THREADS:-2}"
     )
     if [[ "$device" == cuda:* ]]; then
-        container_env+=("CUBLAS_WORKSPACE_CONFIG=$cublas_workspace_config")
+        container_env+=(
+            "CUDA_VISIBLE_DEVICES=$mask"
+            "CUBLAS_WORKSPACE_CONFIG=$cublas_workspace_config"
+        )
+        if [[ -n "${CUDA_DEVICE_ORDER:-}" ]]; then
+            container_env+=("CUDA_DEVICE_ORDER=$CUDA_DEVICE_ORDER")
+        fi
+        if [[ "$DGX_GPU_POLICY" == "1" ]]; then
+            container_env+=(
+                "SINGULARITYENV_CUDA_VISIBLE_DEVICES=$mask"
+                "SINGULARITYENV_CUDA_DEVICE_ORDER=$CUDA_DEVICE_ORDER"
+                "NVIDIA_VISIBLE_DEVICES=$NVIDIA_VISIBLE_DEVICES"
+                "APPTAINERENV_CUDA_VISIBLE_DEVICES=$mask"
+                "APPTAINERENV_CUDA_DEVICE_ORDER=$CUDA_DEVICE_ORDER"
+            )
+        fi
+    else
+        container_env+=("CUDA_VISIBLE_DEVICES=")
     fi
 
-    singularity "${singularity_args[@]}" "$IMAGE" env \
-        "${container_env[@]}" "$CONTAINER_PYTHON" "$@"
+    if [[ "$device" == cuda:* ]]; then
+        env "${runtime_env[@]}" singularity "${singularity_args[@]}" "$IMAGE" env \
+            "${container_env[@]}" "$CONTAINER_PYTHON" "$@"
+    else
+        env "${cpu_environment_unset[@]}" singularity "${singularity_args[@]}" "$IMAGE" env \
+            "${container_env[@]}" "$CONTAINER_PYTHON" "$@"
+    fi
 }
 
 make_runtime_config() {

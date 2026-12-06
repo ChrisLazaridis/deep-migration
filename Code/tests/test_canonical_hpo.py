@@ -81,8 +81,11 @@ def test_canonical_hpo_rejects_sampler_seed_drift():
 
 
 def test_frozen_config_resolves_repository_output_root():
+    """Resolve the canonical graph root and isolate outputs by architecture."""
+    from Tuning.neural_presets import FUSION_ARCHITECTURE
+
     config = frozen_experiment_config()
     repository_root = config.data_root.parents[1]
 
     assert config.data_root == repository_root / "Code" / "Graph_data"
-    assert config.output_root == repository_root / "Results" / "oecd_temporal_migration"
+    assert config.output_root == repository_root / "Results" / "oecd_temporal_migration" / FUSION_ARCHITECTURE
