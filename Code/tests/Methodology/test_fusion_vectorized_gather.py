@@ -58,7 +58,8 @@ def _legacy_tower_a_pairs(
 
 def _legacy_tower_representations(
     model: torch.nn.Module, batch_data: Mapping[str, Any],
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+) -> dict[str, torch.Tensor]:
+    """Return scalar-gather representations keyed by tower, each [rows, width]."""
     za_src, za_dst = _legacy_tower_a_pairs(model, batch_data)
     raw_a = torch.cat([za_src, za_dst, za_dst - za_src, za_dst * za_src], dim=1)
     _, hb_src = model.tower_b(
@@ -69,7 +70,7 @@ def _legacy_tower_representations(
     )
     raw_b = torch.cat([hb_src, hb_dst, hb_dst - hb_src, hb_dst * hb_src], dim=1)
     _, _, h_c = model.tower_c(batch_data["c_stat"], batch_data["c_dyn"])
-    return raw_a, raw_b, h_c
+    return {"tower_a": raw_a, "tower_b": raw_b, "tower_c": h_c}
 
 
 def _rows(

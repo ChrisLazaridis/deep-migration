@@ -20,6 +20,7 @@ from Scientific_Protocol.artifacts import (
 )
 
 from Comparison.contracts import FINAL_SEEDS, KNOCKOUT_TOWERS
+from Comparison.registry import structural_knockout_lineage
 from Comparison.io import (
     atomic_joblib_dump,
     atomic_parquet_write,
@@ -102,6 +103,7 @@ def _entry(
     lineage: str | None = None,
     parent_identity: str | None = None,
 ) -> dict[str, Any]:
+    """Build a synthetic registry entry for a full or reduced model."""
     seed_label = (
         "seed_invariant"
         if family == "gm_large" and condition == "comparison" and seed is None
@@ -137,8 +139,22 @@ def _entry(
         **fixture_status(),
     }
     if parent_identity is not None:
-        value["parent_model_identity"] = parent_identity
-        value["parent_condition"] = parent_identity.split(":")[1]
+        removed = condition.rsplit("_knockout_", 1)[1]
+        value.update({
+            "parent_model_identity": parent_identity,
+            "parent_condition": selected_condition,
+            "parent_pairing_lineage_id": lineage,
+            "representation_knockout_component": removed,
+            "representation_knockout_semantics": "tower_absent_from_model",
+            "active_towers": [
+                tower for tower in ("tower_a", "tower_b", "tower_c") if tower != removed
+            ],
+            "pairing_lineage_id": f"{lineage}:{removed}",
+            "initial_student_state_hash": checkpoint_hash,
+        })
+        value["ablation_pairing_lineage_id"] = structural_knockout_lineage(
+            {"model_identity": parent_identity, "pairing_lineage_id": lineage}, value,
+        )
     return value
 
 

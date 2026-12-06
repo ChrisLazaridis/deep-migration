@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from Comparison.io import atomic_parquet_write
+from Comparison.registry import structural_knockout_lineage
 from Evaluation.aggregation import aggregate_seed_metrics, build_condition_coverage
 from Evaluation.comparisons import build_all_paired_comparisons
 from Evaluation.contracts import AdapterCapability, ModelDescriptor, PredictionOutput
@@ -375,6 +376,7 @@ def test_secondary_ensemble_requires_all_five_members():
 
 
 def _fusion_descriptor(condition: str, seed: int, parent: str | None = None):
+    """Build a Fusion comparison fixture with the structural parent link."""
     parent_condition = condition if parent is None else parent.split(":")[1]
     entry = {
         "model_identity": f"fusion:{condition}:{seed}",
@@ -397,8 +399,23 @@ def _fusion_descriptor(condition: str, seed: int, parent: str | None = None):
         "test_fixture": True,
     }
     if parent is not None:
-        entry["parent_model_identity"] = parent
-        entry["parent_condition"] = parent_condition
+        removed = condition.rsplit("_knockout_", 1)[1]
+        parent_lineage = entry["pairing_lineage_id"]
+        entry.update({
+            "parent_model_identity": parent,
+            "parent_condition": parent_condition,
+            "parent_pairing_lineage_id": parent_lineage,
+            "representation_knockout_component": removed,
+            "representation_knockout_semantics": "tower_absent_from_model",
+            "active_towers": [
+                tower for tower in ("tower_a", "tower_b", "tower_c") if tower != removed
+            ],
+            "pairing_lineage_id": f"{parent_lineage}:{removed}",
+            "initial_student_state_hash": f"reduced-{removed}",
+        })
+        entry["ablation_pairing_lineage_id"] = structural_knockout_lineage(
+            {"model_identity": parent, "pairing_lineage_id": parent_lineage}, entry,
+        )
     return ModelDescriptor.from_registry_entry(entry)
 
 
