@@ -317,6 +317,8 @@ def _add_colonial_tie(pairs, gravity, geodist):
             .then(pl.lit(GEODIST))
             .when(pl.col("col_dep_ever").is_not_null())
             .then(pl.lit(GRAVITY))
-            .otherwise(pl.lit(SET_BY_HAND)),
+            .when(pl.col("hand_tie").is_not_null())
+            .then(pl.lit(SET_BY_HAND))
+            .otherwise(pl.lit("no source, so no tie")),
         )  # [pairs, columns]
     )

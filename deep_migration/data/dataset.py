@@ -85,7 +85,8 @@ class Dataset:
         `known_flow` is the flow as models see it in later years: the last reported one, or 0 if
         none was ever reported.
         """
-        years = self.flows.select(pl.col("year").unique().sort())
+        years = pl.DataFrame({"year": range(self.flows["year"].min(), self.flows["year"].max() + 1)})
+        years = years.cast(self.flows.schema["year"])
         panel = self.mask.join(years, how="cross").join(self.flows, on=[*CORRIDOR, "year"], how="left")
         panel = panel.sort(*CORRIDOR, "year")
         previous_reported = pl.col("flow").shift(1).is_not_null().over(CORRIDOR)
@@ -130,7 +131,7 @@ class Dataset:
         """Sort the rows, keep the columns a model may see, and add its covariates."""
         history = [f"previous_flow_{lag}" for lag in range(1, model.history_years + 1)]
         rows = rows.sort("year", *CORRIDOR).select(*CORRIDOR, "year", *extra_columns, *history)
-        return features.add_covariates(rows, model.pair_features, model.country_features, self.countries)
+        return features.add_covariates(rows, model.pair_features, model.country_features)
 
     def scored_rows(self, year):
         """Return the rows on which forecasts of a year are scored.

@@ -95,7 +95,7 @@ def build_dataset(
     typer.echo(f"{len(new.countries)} countries, {len(new.flows)} rows, {len(new.mask)} active corridors.")
     without_covariates = builder.countries_without_covariates(new.countries)
     if without_covariates:
-        typer.echo(f"No covariates for: {', '.join(without_covariates)}. They get the median of all countries.")
+        typer.echo(f"No covariates for: {', '.join(without_covariates)}. They get the median of the others.")
 
 
 @app.command()

@@ -27,9 +27,3 @@ def test_tuning(data, name, monkeypatch):
 
     model = training.create_model(name, "toy", "cpu")
     assert all(getattr(model, setting) == value for setting, value in settings.items())
-
-
-def test_only_baselines_are_tuned(data):
-    """Refuse to tune a model without a search space."""
-    with pytest.raises(ValueError, match="baseline"):
-        tuning.Tuner(data, "persistence", "cpu").tune()

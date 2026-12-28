@@ -11,10 +11,14 @@
 - **Active corridors (the mask):** corridors with at least one reported flow above zero in the training years. Only
   these are used, in tuning, training and evaluation alike. The mask is saved with the dataset and never looks at
   validation or evaluation years. A corridor that starts later is not forecast.
-- **Training and scored rows:** active corridors whose flow was reported in that year and in the year before.
+- **Training and scored rows:** active corridors whose flow was reported in that year and in the year before. The
+  graph models also see the other active corridors, as part of the graph, but do not learn from their flows.
 - **Unreported flows** are missing, not zero. Where a model needs a past flow that was not reported, it gets the
   last reported one, or 0 if there was none.
-- **Rows that are not used:** totals and regions in the CSV, and people who move within their own country.
+- **Rows that are not used:** codes in the CSV that are not present countries, and people who move within their own
+  country. In the OECD file these codes are totals, regions, stateless people and former states. The former states
+  (Yugoslavia, Serbia and Montenegro, the Soviet Union, Czechoslovakia) hold 1% of all reported migrants, mostly
+  before 2007. `build-dataset` prints the codes it leaves out.
 
 The rules are in [masks.py](../deep_migration/data/masks.py) and
 [dataset.py](../deep_migration/data/dataset.py).
@@ -29,7 +33,7 @@ All inputs are from the year before the forecast.
 | `rolling_mean_3`, `rolling_mean_5`, `rolling_median_5`, `linear_drift_5`, `exponentially_weighted_mean_5` | Flows of the last 3 or 5 years |
 | `destination_scaled_persistence` | Flows of the last 2 years |
 | `random_forest`, `surge_classifier` | Flow of the last year |
-| `gravity_model` | Flow of the last year, migrant stock, distance, border, official language; population, GDP per capita and unemployment of both countries; the year |
+| `gravity_model` | Flow of the last year, migrant stock, distance, border, official language; population, GDP per capita and unemployment of both countries. Each training year has its own level, and forecasts use the average level |
 | `minakawa_ggae_gravity`, `minakawa_mlp_paper` | GDP (GDP per capita × population) of all countries, distance, and the graph of last year's flows |
 | `minakawa_mlp_rich` | As above, plus population, GDP per capita, inflation, unemployment, foreign investment, trade, urban share, women in the labour force, under-5 mortality, life expectancy, conflict, religion, border, official language, colonial tie, visa, migrant stock and flow of the last year |
 
@@ -48,20 +52,21 @@ for a covariate by the name below. A dataset can have years from 1961 to 2026.
 | `population_growth`, `population_density` | %, per km² | 1960–2025 | World Bank, then UN World Population Prospects |
 | `life_expectancy`, `under5_mortality` | years, per 1,000 births | 1960–2025 | World Bank, then UN World Population Prospects |
 | `gdp`, `gdp_per_capita` | constant 2015 US$ | 1960–2025 | World Bank, then Penn World Table |
-| `gdp_growth`, `inflation` | % | 1960–2025 | World Bank |
+| `gdp_growth`, `inflation` | % | 1961/1960–2025 | World Bank |
 | `trade_share`, `foreign_investment`, `remittances_share` | % of GDP | 1960/1970–2025 | World Bank |
 | `unemployment`, `labour_force`, `women_in_labour_force` | %, persons, % | 1990/1991–2025 | World Bank |
 | `urban_share`, `secondary_enrolment` | % | 1960/1970–2025 | World Bank |
 | `conflict_deaths` | deaths in the year | 1989–2025 | UCDP Organized Violence |
 | `share_christian`, `share_jewish`, `share_muslim`, `share_hindu`, `share_buddhist`, `share_not_religious` | share of these six groups together | every 5 years, 1960–2010 | World Religion Project |
 
-- **Fallbacks** are scaled to meet the World Bank series in the nearest year that both have, so a change of source
-  makes no jump. Growth rates are not scaled.
-- **Gaps** take the last known earlier value. If a country has none, it gets the median of all countries of the
-  dataset in that year. A later value is never used.
+- **Fallbacks** are scaled to the World Bank level in the nearest year that both have, so that a change of source does
+  not change the level. Growth rates are not scaled.
+- **Gaps** take the last known earlier value. If a country has none, it gets that year's median over all countries
+  with a value. A later value is never used. A model that needs a covariate from before its first year stops with a
+  message.
 - **Revised figures:** these are the figures published in December 2026, not the ones known in the year itself.
-- **Former states:** Serbia continues Yugoslavia, Russia the Soviet Union, and East and West Germany count as
-  Germany. Czechoslovakia is left out.
+- **Former states:** in the religion, conflict and visa data, Serbia continues Yugoslavia and Russia the Soviet Union.
+  The World Bank and the UN give each present country its own series, also for the years before it was founded.
 
 | Corridor covariate | Unit | Source |
 |---|---|---|
@@ -73,16 +78,20 @@ for a covariate by the name below. A dataset can have years from 1961 to 2026.
 | `migrant_stock` | persons born in the origin who live in the destination, by year | OECD; UN International Migrant Stock 2024 for the years before a destination reports to the OECD |
 
 **Visa:** needed means a visa, an e-visa or an electronic authorisation before the trip, or no admission at all. Not
-needed means visa-free or a visa on arrival. In 2017 the source does not show electronic authorisations, so those
+needed means visa-free or a visa on arrival. Entry bans during the pandemic count as no admission, which raises the
+share in 2021. In 2017 the source does not show electronic authorisations, so those
 count as visa-free that year.
 
 **Migrant stock:** Japan, South Korea, Colombia and Costa Rica do not report to the OECD, so they always use the UN. It
 has a number every five years, and each is used from its own year on. For some countries, such as Japan, the UN counts
 foreign citizens instead of people born abroad.
 
-The hand-made choices are listed at the top of [pairs.py](../deep_migration/data/gravity/pairs.py). Twelve small
-territories have no known distance. A missing distance, border, language or tie becomes the median over all corridors. A migrant stock that was never
-reported is 0, and an unknown visa rule is the most common one of that year.
+The hand-made choices are listed at the top of [pairs.py](../deep_migration/data/gravity/pairs.py) and
+[visa.py](../deep_migration/data/gravity/visa.py). Twelve small territories have no known distance.
+
+**Gaps:** like country covariates, yearly ones take the last known earlier value, then the median of that year. A
+migrant stock that was never reported is 0. A corridor without a known distance gets the median over all corridors for
+every fixed covariate.
 
 ## Rebuild the tables
 

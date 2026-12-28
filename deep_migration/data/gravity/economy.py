@@ -15,7 +15,7 @@ from deep_migration.data.gravity import sources, store
 FIRST_YEAR = 1960
 LAST_YEAR = 2025
 
-# GDP is in US$ of this year.
+# GDP is in constant US$ of this year.
 PRICE_YEAR = 2015
 
 WORLD_BANK = "World Bank"

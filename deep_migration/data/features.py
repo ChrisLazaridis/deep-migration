@@ -1,7 +1,8 @@
 """Joins the covariates a model asks for to its rows.
 
 A row about year Y gets the covariates of year Y-1. A gap is filled with the last known earlier value.
-If there is none, it is filled with the median of that year. A later value is never used.
+If there is none, it is filled with the median of that year over all countries or corridors that have
+a value. A later value is never used.
 """
 
 import polars as pl
@@ -9,7 +10,7 @@ import polars as pl
 from deep_migration.data.gravity import store
 
 
-def add_covariates(rows, pair_features, country_features, countries):
+def add_covariates(rows, pair_features, country_features):
     """Add the covariates of the year before to every row.
 
     Args:
@@ -17,7 +18,6 @@ def add_covariates(rows, pair_features, country_features, countries):
         pair_features: Names of corridor covariates.
         country_features: Names of country covariates. Each is added for both sides, as
             `origin_<name>` and `destination_<name>`.
-        countries: All countries of the dataset. Medians are taken over them.
 
     Returns:
         The rows in their original order, with the new columns.
@@ -26,7 +26,7 @@ def add_covariates(rows, pair_features, country_features, countries):
     if unknown:
         raise ValueError(f"Unknown pair features: {', '.join(sorted(unknown))}.")
     if country_features:
-        rows = _add_country_features(rows, country_features, countries)
+        rows = _add_country_features(rows, country_features)
     for name in pair_features:
         if name in store.FIXED_PAIR_FEATURES:
             rows = _add_fixed_pair_feature(rows, name)
@@ -35,11 +35,11 @@ def add_covariates(rows, pair_features, country_features, countries):
     return rows
 
 
-def _add_country_features(rows, names, countries):
+def _add_country_features(rows, names):
     """Add country covariates for the origin and the destination of every row."""
     first_year = rows["year"].min() - 1
     last_year = rows["year"].max() - 1
-    table = complete_country_features(names, countries, first_year, last_year)
+    table = complete_country_features(names, first_year, last_year)
     table = table.with_columns(pl.col("year") + 1)
     for side in ("origin", "destination"):
         renamed = table.rename({"country": side} | {name: f"{side}_{name}" for name in names})
@@ -47,12 +47,11 @@ def _add_country_features(rows, names, countries):
     return rows
 
 
-def complete_country_features(names, countries, first_year, last_year):
-    """Return country covariates without gaps.
+def complete_country_features(names, first_year, last_year):
+    """Return the covariates of all countries without gaps.
 
     Args:
         names: Names of country covariates.
-        countries: The countries to return. Medians are taken over them.
         first_year: First year to return.
         last_year: Last year to return. Nothing later is read.
 
@@ -61,7 +60,7 @@ def complete_country_features(names, countries, first_year, last_year):
     """
     known = store.country_features(names).filter(pl.col("year") <= last_year)
     all_years = pl.DataFrame({"year": range(known["year"].min(), last_year + 1)}, schema={"year": pl.Int32})
-    grid = pl.DataFrame({"country": countries}).join(all_years, how="cross")
+    grid = pl.DataFrame({"country": store.country_codes()}).join(all_years, how="cross")
     table = grid.join(known, on=["country", "year"], how="left").sort("country", "year")
 
     table = table.with_columns(pl.col(names).forward_fill().over("country"))
@@ -85,10 +84,11 @@ def _add_fixed_pair_feature(rows, name):
 def _add_yearly_pair_feature(rows, name):
     """Add the last known value of a corridor covariate, up to the year before.
 
-    Migrant stock is 0 if it was never reported. For other covariates the median over the rows of
-    the same year is used.
+    A corridor without one gets the median of the last year with data. Migrant stock is 0 instead.
     """
     table = store.yearly_pair_feature(name).with_columns(pl.col("year") + 1).sort("year")
     rows = rows.join_asof(table, on="year", by=["origin", "destination"], check_sortedness=False)
-    fill = 0 if name == "migrant_stock" else pl.col(name).median().over("year")
-    return rows.with_columns(pl.col(name).fill_null(fill))
+    if name == "migrant_stock":
+        return rows.with_columns(pl.col(name).fill_null(0))
+    medians = table.group_by("year").agg(pl.col(name).median().alias("median")).sort("year")
+    return rows.join_asof(medians, on="year").with_columns(pl.col(name).fill_null(pl.col("median"))).drop("median")

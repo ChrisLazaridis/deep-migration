@@ -16,13 +16,16 @@ DEMIG_YEARS = range(1990, 2014)
 
 # DEMIG country names whose code cannot be taken from the file. All other wrong codes (North Korea as
 # PNG, shifted blocks of origin codes) are repaired by giving each name its most frequent code.
-# Dissolved states keep their old code and are dropped, because none of them is one present country
-# (Serbia and Montenegro and the two Yemens were unions or halves). West Germany is the exception.
+# A former state counts as the country that continues it. The others keep their old code and are
+# dropped: Czechoslovakia, East Germany, the two Yemens and the Netherlands Antilles.
 DEMIG_NAME_CODES = {
     "Dominican Republic": "DOM",  # coded as Dominica
     "Romania": "ROU",  # coded ROM
     "German Federal Republic": "DEU",  # as origin, 1990 to 1992, before Germany has its own rows
     "Germany Federal Republic": "DEU",  # the same as destination
+    "USSR": "RUS",  # 1990 to 1992
+    "Yugoslavia": "SRB",  # 1990 to 2003
+    "Serbia and Montenegro": "SRB",  # 2004 to 2006
     "Vietnam, Rep of (South Vietnam)": None,  # coded VNM like the Socialist Republic
 }
 
