@@ -1,4 +1,4 @@
-"""The random forest baseline."""
+"""The random forest model."""
 
 import math
 
@@ -10,7 +10,7 @@ from deep_migration.models import base
 
 
 @registry.register_model("random_forest")
-class RandomForest(base.Baseline, base.MigrationModel):
+class RandomForest(base.Tunable, base.MigrationModel):
     """A random forest of log(1 + flow) on last year's flow.
 
     Attributes:

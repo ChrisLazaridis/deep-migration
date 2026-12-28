@@ -19,7 +19,7 @@ forecasting. These rules apply to all new code. The old code is never a model fo
 
 - Main modules: models, data, registry, CLI (typer), reporting (includes visualisation).
 - At most one level of submodules inside a main module.
-- CLI commands: build a dataset from a CSV, tune baselines on it, train models on it, compare trained models.
+- CLI commands: build a dataset from a CSV, tune models on it, train models on it, compare trained models.
   Training and evaluation are separate steps.
 
 ## Data and modelling
@@ -38,8 +38,10 @@ forecasting. These rules apply to all new code. The old code is never a model fo
 - Never exclude a country by name. A corridor is left out only because a documented mask rule says so.
 - A flow that was not reported is missing, not zero. The previous flow is the last reported one.
 - Models receive scaled inputs. One rule scales them for every model, with statistics of the years that model trains
-  on, so every rolling evaluation year has its own. No model scales its inputs itself.
-- Tuning works on baselines only. Models defined by users are never tuned.
+  on, so every rolling evaluation year has its own. A model may ask for raw inputs instead, as the two Minakawa models
+  with the inputs of the paper do.
+- Every model in the package that has settings is tuned, also the gravity model. Models defined by users are not.
+- The models in the package are methods in their own right. Do not call them baselines.
 - The project's own neural networks (Towers A/B/C, Fusion) are gone. torch-geometric stays.
 - Everything runs on GPU when one is available, without code changes.
 - Use the newest library versions. The one exception is PyTorch: it stays at 2.14.1 with CUDA 12.6, because newer

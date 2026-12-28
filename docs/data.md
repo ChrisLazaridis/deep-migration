@@ -19,8 +19,8 @@
   country. In the OECD file these codes are totals, regions, stateless people and former states. The former states
   (Yugoslavia, Serbia and Montenegro, the Soviet Union, Czechoslovakia) hold 1% of all reported migrants, mostly
   before 2007. `build-dataset` prints the codes it leaves out.
-
-- **Scaling:** every model gets its inputs already scaled, by one rule. Skewed inputs are first taken as logarithms.
+- **Scaling:** a model gets its inputs already scaled, by one rule, unless it asks for them in their own units.
+  Skewed inputs are first taken as logarithms.
   Then every input gets mean 0 and standard deviation 1. Both are measured over all active corridors in the years the
   model trains on, so each evaluation year has its own scales: a model for 2021 uses the years up to 2020. A country
   covariate has one scale for origins and destinations. The past flows also stay available in migrants.
@@ -35,15 +35,16 @@ All inputs are from the year before the forecast.
 | Model | Inputs |
 |---|---|
 | `persistence` | Flow of the last year |
-| `rolling_mean_3`, `rolling_mean_5`, `rolling_median_5`, `linear_drift_5`, `exponentially_weighted_mean_5` | Flows of the last 3 or 5 years |
-| `destination_scaled_persistence` | Flows of the last 2 years |
+| `rolling_mean`, `rolling_median`, `linear_drift` | Flows of the last 5 years, or of fewer if tuning chooses so |
+| `exponentially_weighted_mean` | Flows of the last 5 years |
+| `destination_scaled_persistence` | Flow of the last year, and the growth of all flows into the destination over the last 2 years |
 | `random_forest`, `surge_classifier` | Flow of the last year |
 | `gravity_model` | Flow of the last year, migrant stock, distance, border, official language; population, GDP per capita and unemployment of both countries. Each training year has its own level, and forecasts use the average level |
-| `minakawa_ggae_gravity`, `minakawa_mlp_paper` | GDP of all countries, distance, and the graph of last year's flows |
-| `minakawa_mlp_rich` | As above, plus population, GDP per capita, inflation, unemployment, foreign investment, trade, urban share, women in the labour force, under-5 mortality, life expectancy, conflict, religion, border, official language, colonial tie, visa, migrant stock and flow of the last year |
+| `minakawa_ggae_gravity`, `minakawa_mlp_paper` | GDP of all countries, distance, and the graph of last year's flows. GDP and distance are not scaled: as in the paper, the models take their logarithms |
+| `minakawa_mlp_rich` | GDP, distance and the graph as above, but scaled, plus population, GDP per capita, inflation, unemployment, foreign investment, trade, urban share, women in the labour force, under-5 mortality, life expectancy, conflict, religion, border, official language, colonial tie, visa, migrant stock and flow of the last year |
 
-The fixed rules (the first three rows) use past flows in migrants. All other models use the scaled inputs. These are
-taken as logarithms first: flows, migrant stock, distance, population and its density, labour force, GDP and its growth, GDP per
+The first four rows use past flows in migrants. All other models except the two with raw GDP and distance use the scaled
+inputs. These are taken as logarithms first: flows, migrant stock, distance, population and its density, labour force, GDP and its growth, GDP per
 capita, inflation, unemployment, foreign investment, trade, remittances, under-5 mortality and conflict
 deaths. Models that learn a flow learn log(1 + flow).
 

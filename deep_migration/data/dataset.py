@@ -126,14 +126,29 @@ class Dataset:
         return rows.drop("flow", "known_flow", "previous_reported")
 
     def _with_inputs(self, model, forecast_year):
-        """Return the active corridors with scaled inputs, for the years a model trains on and the forecast year."""
+        """Return the active corridors with their inputs, for the years a model trains on and the forecast year.
+
+        Args:
+            model: A model or model class. Its attributes say which inputs it uses, and whether
+                they are scaled.
+            forecast_year: The year to forecast. No later year is returned.
+
+        Returns:
+            A table with the past flows and covariates of the model, sorted by year, origin and
+            destination.
+
+        Raises:
+            ValueError: If the training period leaves the model no year to train on.
+        """
         first_year = self.split.train[0] + model.history_years
         if first_year >= forecast_year:
             raise ValueError(f"The training period is too short: '{model.name}' has no year to train on.")
         rows = self._with_history(model.history_years)
         rows = rows.filter(pl.col("year").is_between(first_year, forecast_year)).sort("year", *CORRIDOR)
         rows = features.add_covariates(rows, model.pair_features, model.country_features)
-        return scaling.scale_inputs(rows, model, forecast_year)
+        if model.scaled_inputs:
+            rows = scaling.scale_inputs(rows, model, forecast_year)
+        return rows
 
     def scored_rows(self, year):
         """Return the rows on which forecasts of a year are scored.

@@ -46,9 +46,10 @@ class MigrationModel(abc.ABC):
     `previous_flow_<history_years>`, the `pair_features`, and every country feature twice, as
     `origin_<feature>` and `destination_<feature>`. All covariates are from the year before.
 
-    The covariates arrive scaled: mean 0 and standard deviation 1 over all active corridors in the years
-    the model trains on. The past flows arrive twice: in migrants, and scaled as
-    `scaled_previous_flow_1` and so on.
+    If `scaled_inputs` is true, the covariates arrive scaled: mean 0 and standard deviation 1 over all
+    active corridors in the years the model trains on. The past flows then arrive twice: in migrants,
+    and scaled as `scaled_previous_flow_1` and so on. If it is false, the covariates arrive in their
+    own units and the past flows only in migrants.
 
     Subclasses list their inputs with the class attributes below and implement `fit` and
     `predict`. Their constructor arguments are the settings that tuning may choose.
@@ -58,6 +59,7 @@ class MigrationModel(abc.ABC):
         history_years: How many past flows each row carries.
         pair_features: Names of the covariates that describe a corridor.
         country_features: Names of the covariates that describe a country.
+        scaled_inputs: False if the model wants its inputs unscaled, as described above.
         include_unreported: Training rows are those whose flow was reported in that year and in the
             year before. If this is true, the other rows are included too, with an empty `flow`.
             Graph models need them to build complete graphs.
@@ -69,6 +71,7 @@ class MigrationModel(abc.ABC):
     history_years = 1
     pair_features = ()
     country_features = ()
+    scaled_inputs = True
     include_unreported = False
     uses_seed = True
     device = "cpu"
@@ -111,10 +114,10 @@ class SurgeClassifier(MigrationModel):
     """
 
 
-class Baseline:
+class Tunable:
     """Adds a choice of settings to a model, so that the tuner accepts it.
 
-    Combine it with a model class: `class RandomForest(Baseline, MigrationModel)`. Models without
+    Combine it with a model class: `class RandomForest(Tunable, MigrationModel)`. Models without
     it are never tuned.
 
     Attributes:
@@ -136,8 +139,11 @@ class Baseline:
 
         Returns:
             A dict of constructor arguments.
+
+        Raises:
+            NotImplementedError: If a model with an empty grid does not define its own `suggest`.
         """
-        raise NotImplementedError("A baseline needs either a grid or its own `suggest`.")
+        raise NotImplementedError("A tunable model needs either a grid or its own `suggest`.")
 
     @staticmethod
     def complexity(settings):

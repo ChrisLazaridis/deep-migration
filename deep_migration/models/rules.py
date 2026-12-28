@@ -1,4 +1,7 @@
-"""Fixed rules that forecast a flow from its own past. They learn nothing."""
+"""Rules that forecast a flow from its own past. They fit no coefficients.
+
+Some of them have one setting, such as the number of past years they use, which tuning chooses.
+"""
 
 import abc
 
@@ -9,7 +12,7 @@ from deep_migration import registry
 from deep_migration.models import base
 
 
-class FixedRule(base.MigrationModel):
+class Rule(base.MigrationModel):
     """A forecast that follows from the past flows alone, without training.
 
     The seed changes nothing.
@@ -18,7 +21,7 @@ class FixedRule(base.MigrationModel):
     uses_seed = False
 
     def fit(self, train, seed):
-        """Learn nothing, because the rule is fixed.
+        """Learn nothing, because the rule follows from the past flows of the rows to forecast.
 
         Args:
             train: The training rows. Not used.
@@ -26,7 +29,7 @@ class FixedRule(base.MigrationModel):
         """
 
 
-class LogHistoryRule(FixedRule):
+class LogHistoryRule(Rule):
     """A rule that combines the past `history_years` values of log(1 + flow).
 
     Subclasses set `history_years` and implement `combine`.
@@ -57,6 +60,48 @@ class LogHistoryRule(FixedRule):
         """
 
 
+class WindowRule(base.Tunable, LogHistoryRule):
+    """A rule over the last `window` years of log(1 + flow). Tuning chooses the window.
+
+    Subclasses set `grid` and implement `combine_window`.
+
+    Attributes:
+        window: How many of the past years the rule uses, at most `history_years`.
+    """
+
+    history_years = 5
+
+    def __init__(self, window=5):
+        """Keep the window.
+
+        Args:
+            window: How many of the past years to use, from 1 to `history_years`.
+        """
+        self.window = window
+
+    def combine(self, log_history):
+        """Forecast from the newest `window` years.
+
+        Args:
+            log_history: log(1 + flow) [rows, history_years], the oldest year first.
+
+        Returns:
+            The forecast of log(1 + flow) [rows].
+        """
+        return self.combine_window(log_history[:, -self.window :])  # [rows]
+
+    @abc.abstractmethod
+    def combine_window(self, recent):
+        """Turn the window of every corridor into one forecast.
+
+        Args:
+            recent: log(1 + flow) [rows, window], the oldest year first.
+
+        Returns:
+            The forecast of log(1 + flow) [rows].
+        """
+
+
 @registry.register_model("persistence")
 class Persistence(LogHistoryRule):
     """Forecasts last year's flow."""
@@ -66,66 +111,68 @@ class Persistence(LogHistoryRule):
         return log_history[:, -1]  # [rows]
 
 
-class RollingMean(LogHistoryRule):
-    """Forecasts the mean of the past log flows."""
+@registry.register_model("rolling_mean")
+class RollingMean(WindowRule):
+    """Forecasts the mean of the last `window` log flows."""
 
-    def combine(self, log_history):
-        """Return the mean [rows] of log_history [rows, history_years]."""
-        return log_history.mean(axis=1)  # [rows]
+    grid = ({"window": 5}, {"window": 4}, {"window": 3}, {"window": 2})
 
-
-@registry.register_model("rolling_mean_3")
-class RollingMean3(RollingMean):
-    """Forecasts the mean of the last 3 log flows."""
-
-    history_years = 3
+    def combine_window(self, recent):
+        """Return the mean [rows] of recent [rows, window]."""
+        return recent.mean(axis=1)  # [rows]
 
 
-@registry.register_model("rolling_mean_5")
-class RollingMean5(RollingMean):
-    """Forecasts the mean of the last 5 log flows."""
+@registry.register_model("rolling_median")
+class RollingMedian(WindowRule):
+    """Forecasts the median of the last `window` log flows."""
 
-    history_years = 5
+    grid = ({"window": 5}, {"window": 4}, {"window": 3})
 
-
-@registry.register_model("rolling_median_5")
-class RollingMedian5(LogHistoryRule):
-    """Forecasts the median of the last 5 log flows."""
-
-    history_years = 5
-
-    def combine(self, log_history):
-        """Return the median [rows] of log_history [rows, history_years]."""
-        return np.median(log_history, axis=1)  # [rows]
+    def combine_window(self, recent):
+        """Return the median [rows] of recent [rows, window]."""
+        return np.median(recent, axis=1)  # [rows]
 
 
-@registry.register_model("linear_drift_5")
-class LinearDrift5(LogHistoryRule):
-    """Extends the least-squares line through the last 5 log flows by one year."""
+@registry.register_model("linear_drift")
+class LinearDrift(WindowRule):
+    """Extends the least-squares line through the last `window` log flows by one year."""
 
-    history_years = 5
+    grid = ({"window": 5}, {"window": 4}, {"window": 3})
 
-    def combine(self, log_history):
-        """Return the line [rows] through log_history [rows, history_years], one year ahead."""
-        time = np.arange(1 - self.history_years, 1)  # [history_years], last year is 0
-        slope, intercept = np.polyfit(time, log_history.T, deg=1)  # [rows] each
+    def combine_window(self, recent):
+        """Return the line [rows] through recent [rows, window], one year ahead."""
+        time = np.arange(1 - self.window, 1)  # [window], last year is 0
+        slope, intercept = np.polyfit(time, recent.T, deg=1)  # [rows] each
         return intercept + slope  # [rows], at time 1
 
 
-@registry.register_model("exponentially_weighted_mean_5")
-class ExponentiallyWeightedMean5(LogHistoryRule):
-    """Forecasts a mean of the last 5 log flows in which each year weighs twice the one before."""
+@registry.register_model("exponentially_weighted_mean")
+class ExponentiallyWeightedMean(base.Tunable, LogHistoryRule):
+    """Forecasts a weighted mean of the last 5 log flows, in which newer years weigh more.
+
+    Attributes:
+        ratio: The weight of a year divided by the weight of the year before it.
+    """
 
     history_years = 5
+    grid = ({"ratio": 2}, {"ratio": 3}, {"ratio": 4}, {"ratio": 6}, {"ratio": 8}, {"ratio": 16})
+
+    def __init__(self, ratio=2.0):
+        """Keep the ratio of the weights.
+
+        Args:
+            ratio: Positive weight of a year relative to the year before it.
+        """
+        self.ratio = ratio
 
     def combine(self, log_history):
         """Return the weighted mean [rows] of log_history [rows, history_years]."""
-        weights = 2 ** np.arange(self.history_years)  # [history_years], oldest first
+        weights = self.ratio ** np.arange(self.history_years)  # [history_years], oldest first
         return np.average(log_history, axis=1, weights=weights)  # [rows]
 
 
 @registry.register_model("destination_scaled_persistence")
-class DestinationScaledPersistence(FixedRule):
+class DestinationScaledPersistence(Rule):
     """Scales last year's flow by how the total inflow of its destination changed."""
 
     history_years = 2

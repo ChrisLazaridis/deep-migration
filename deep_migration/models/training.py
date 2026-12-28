@@ -11,16 +11,23 @@ SEEDS = (101, 202, 303, 404, 505)
 def create_model(name, dataset_name, device):
     """Create a model that has not been fitted yet.
 
-    Tunable baselines get the settings that `tune` saved. Other models use their defaults.
+    Tunable models get the settings that `tune` saved. Other models use their defaults.
 
     Args:
         name: Name of the model.
         dataset_name: Name of the dataset it was tuned on.
         device: Where to compute, such as "cpu" or "cuda:0".
+
+    Returns:
+        The model, with its device set.
+
+    Raises:
+        ValueError: If there is no such model.
+        FileNotFoundError: If the model is tunable and has not been tuned on the dataset.
     """
     model_class = registry.get_model(name)
     settings = {}
-    if issubclass(model_class, base.Baseline):
+    if issubclass(model_class, base.Tunable):
         path = registry.run_folder(dataset_name, name) / "settings.json"
         if not path.exists():
             raise FileNotFoundError(f"'{name}' has no settings for '{dataset_name}' yet. Run tune first.")

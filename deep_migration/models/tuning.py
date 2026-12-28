@@ -1,7 +1,7 @@
-"""Chooses the settings of the baselines on the validation years.
+"""Chooses the settings of the tunable models on the validation years.
 
 The error of a forecast is the mean absolute difference in log(1 + flow) over the scored rows.
-Baselines with a `grid` try each of its settings once. All others are searched with Optuna, and
+Models with a `grid` try each of its settings once. All others are searched with Optuna, and
 the best few settings are then run again with several seeds.
 """
 
@@ -230,7 +230,7 @@ def final_epochs(runs):
 
 
 class Tuner:
-    """Finds the settings of one baseline on one dataset and saves them.
+    """Finds the settings of one tunable model on one dataset and saves them.
 
     Attributes:
         dataset: The `Dataset`.
@@ -248,14 +248,14 @@ class Tuner:
             device: Where to compute, such as "cpu" or "cuda:0".
 
         Raises:
-            ValueError: If there is no such model, or it is not a `base.Baseline`.
+            ValueError: If there is no such model, or it is not a `base.Tunable`.
         """
         self.dataset = dataset
         self.model_name = model_name
         self.model_class = registry.get_model(model_name)
         self.device = device
-        if not issubclass(self.model_class, base.Baseline):
-            raise ValueError(f"'{model_name}' cannot be tuned: only baselines are tuned.")
+        if not issubclass(self.model_class, base.Tunable):
+            raise ValueError(f"'{model_name}' cannot be tuned: it has no settings to choose.")
         self._years = []
         self._fits = []
 

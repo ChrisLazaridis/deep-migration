@@ -1,7 +1,7 @@
 # Deep Migration
 
 A small framework for yearly forecasts of migration between countries. You give it a CSV of flows. It turns
-the CSV into a dataset, tunes a set of baselines on it, and compares them with any model you write.
+the CSV into a dataset, tunes a set of forecasting models on it, and compares them with any model you write.
 
 The covariates (population, income, distance, visas, conflict and so on) are part of the package, so there is
 nothing to download. See [docs/data.md](docs/data.md) for their sources and for what each model is fed.
@@ -25,7 +25,8 @@ uv run deep-migration build-dataset flows.csv --name oecd \
     --train 1995-2015 --validation 2016-2018 --evaluation 2019-2023
 ```
 
-**2. Tune the baselines.** This finds their settings on the validation years. Leave out `--model` to tune all.
+**2. Tune the models.** This finds the settings of the models that have any, on the validation years. Leave out `--model`
+to tune all of them.
 If the search is interrupted, run the command again and it continues. To start over, delete the model's folder in
 `runs/`. Do that too if you build a different dataset under an old name.
 
@@ -86,6 +87,7 @@ class MyModel(base.MigrationModel):
   `destination_population`. `train` also has `flow`, the number to learn.
 - The covariates arrive scaled: mean 0 and standard deviation 1 over all active corridors in the years the model
   trains on. The past flows are in migrants, and `scaled_previous_flow_1` to `scaled_previous_flow_3` hold their scaled versions.
+  To get the covariates in their own units instead, set `scaled_inputs = False`.
 - `predict` returns the expected number of migrants for each row, in the same order.
 - Any library works. For a neural network, put it on `self.device`.
 - To forecast the probability of a surge instead, extend `base.SurgeClassifier`.

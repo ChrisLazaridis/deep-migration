@@ -1,4 +1,4 @@
-"""Graph baselines of Minakawa et al. (2022): a graph convolutional encoder and two decoders.
+"""Graph models of Minakawa et al. (2022): a graph convolutional encoder and two decoders.
 
 Every year is one graph. Its nodes are countries and its edges are the corridors with a flow the year
 before. The graphs of all years are merged into one graph whose nodes are (year, country) pairs. The
@@ -200,20 +200,24 @@ class GraphNetwork(nn.Module):
         return self.decoder(origins, destinations, graph.corridor_values)  # [rows]
 
 
-class GraphBaseline(base.Baseline, base.MigrationModel):
-    """What the graph baselines share: the graph, the training and the search.
+class GraphModel(base.Tunable, base.MigrationModel):
+    """What the graph models share: the graph, the training and the search.
 
-    Subclasses say which inputs they use and create their decoder.
+    Subclasses say which inputs they use and create their decoder. By default they get the inputs of
+    the paper, GDP and distance. Unscaled inputs enter the network as natural logarithms, so they
+    must all be positive.
 
     Attributes:
         country_features: The inputs of every node.
         corridor_inputs: Columns with the inputs of every corridor.
+        scaled_inputs: False, so that GDP and distance are not standardised.
         embedding_dims: Embedding sizes the search chooses from.
         MAX_EPOCHS: Last epoch of `fit_with_checkpoints`.
         CHECKPOINT_INTERVAL: Epochs between two checkpoints.
     """
 
     include_unreported = True
+    scaled_inputs = False
     pair_features = ("distance_km",)
     country_features = ("gdp",)
     corridor_inputs = ("distance_km",)
@@ -414,6 +418,10 @@ class GraphBaseline(base.Baseline, base.MigrationModel):
         nodes = country_nodes(rows, self.country_features)
         node_values = nodes.select(self.country_features).to_numpy()  # [nodes, node_channels]
         corridor_values = rows.select(self.corridor_inputs).to_numpy()  # [rows, edge_channels]
+        if not self.scaled_inputs:
+            # The gravity equation of the paper is linear in the logarithms of GDP and distance.
+            node_values = np.log(node_values)  # [nodes, node_channels]
+            corridor_values = np.log(corridor_values)  # [rows, edge_channels]
 
         corridors = torch.tensor(corridor_nodes(rows, nodes), dtype=torch.long, device=self.device)  # [2, rows]
         has_flow = torch.tensor((rows["previous_flow_1"] > 0).to_numpy(), device=self.device)  # [rows]
@@ -428,8 +436,8 @@ class GraphBaseline(base.Baseline, base.MigrationModel):
 
 
 @registry.register_model("minakawa_ggae_gravity")
-class MinakawaGravity(GraphBaseline):
-    """Graph encoder with a gravity decoder."""
+class MinakawaGravity(GraphModel):
+    """Graph encoder with a gravity decoder, fed the logarithms of GDP and distance."""
 
     embedding_dims = (1, 4, 8, 16)
 
@@ -445,8 +453,8 @@ class MinakawaGravity(GraphBaseline):
         return GravityDecoder(self.embedding_dim)
 
 
-class MlpGraphBaseline(GraphBaseline):
-    """A graph baseline with a neural network as decoder.
+class MlpGraphModel(GraphModel):
+    """A graph model with a neural network as decoder.
 
     Attributes:
         hidden_widths: Hidden layer sizes the search chooses from.
@@ -505,17 +513,18 @@ class MlpGraphBaseline(GraphBaseline):
 
 
 @registry.register_model("minakawa_mlp_paper")
-class MinakawaMlpPaper(MlpGraphBaseline):
-    """Graph encoder with a neural decoder, fed the inputs of the paper."""
+class MinakawaMlpPaper(MlpGraphModel):
+    """Graph encoder with a neural decoder, fed the inputs of the paper: the logarithms of GDP and distance."""
 
     embedding_dims = (4, 8, 16, 32)
     hidden_widths = (16, 32, 64, 128)
 
 
 @registry.register_model("minakawa_mlp_rich")
-class MinakawaMlpRich(MlpGraphBaseline):
-    """Graph encoder with a neural decoder, fed many covariates."""
+class MinakawaMlpRich(MlpGraphModel):
+    """Graph encoder with a neural decoder, fed many covariates, all of them scaled."""
 
+    scaled_inputs = True
     pair_features = (
         "distance_km",
         "shares_border",

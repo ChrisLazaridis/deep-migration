@@ -1,4 +1,4 @@
-"""The regression baselines: a gravity model of flows and a classifier of surges."""
+"""Two regression models: a gravity model of flows and a classifier of surges."""
 
 import numpy as np
 from sklearn import linear_model
@@ -8,13 +8,14 @@ from deep_migration.models import base
 
 
 @registry.register_model("gravity_model")
-class GravityModel(base.MigrationModel):
-    """A linear regression of log(1 + flow) on the gravity variables and the year.
+class GravityModel(base.Tunable, base.MigrationModel):
+    """A ridge regression of log(1 + flow) on the gravity variables and the year.
 
-    This is the specification of Caballero Reina et al. (2024). It is not tuned. The scale of its inputs
-    does not change its forecasts.
+    This is the specification of Caballero Reina et al. (2024) with a ridge penalty that tuning
+    chooses; the smallest penalty is practically their least-squares fit.
 
     Attributes:
+        alpha: Strength of the penalty. Larger is stronger.
         train_years: The years seen in `fit` [train_years], one 0/1 input each.
         regression: The fitted scikit-learn regression.
     """
@@ -22,6 +23,16 @@ class GravityModel(base.MigrationModel):
     uses_seed = False
     pair_features = ("distance_km", "migrant_stock", "shares_border", "common_official_language")
     country_features = ("population", "gdp_per_capita", "unemployment")
+    # The strongest penalty comes first, because the first of the best settings wins.
+    grid = ({"alpha": 100000}, {"alpha": 10000}, {"alpha": 1000}, {"alpha": 100}, {"alpha": 10}, {"alpha": 1})
+
+    def __init__(self, alpha=1.0):
+        """Keep the strength of the penalty.
+
+        Args:
+            alpha: Positive strength of the penalty.
+        """
+        self.alpha = alpha
 
     def fit(self, train, seed):
         """Fit the regression.
@@ -32,7 +43,7 @@ class GravityModel(base.MigrationModel):
         """
         self.train_years = train["year"].unique().sort().to_numpy()  # [train_years]
         log_flows = base.log_flow(train["flow"].to_numpy())  # [rows]
-        self.regression = linear_model.LinearRegression()
+        self.regression = linear_model.Ridge(alpha=self.alpha)
         self.regression.fit(self._inputs(train), log_flows)
 
     def predict(self, rows):
@@ -50,13 +61,13 @@ class GravityModel(base.MigrationModel):
         """Return the regression inputs of the rows [rows, covariates + train_years]."""
         sides = [f"{side}_{name}" for side in ("origin", "destination") for name in self.country_features]
         covariates = rows.select("scaled_previous_flow_1", *self.pair_features, *sides).to_numpy()  # [rows, covariates]
-        # A year not seen in training has only zeros here, so it gets the average year effect.
+        # A year not seen in training has only zeros here. The year effects sum to 0, so it gets their average.
         years = rows["year"].to_numpy()[:, None] == self.train_years  # [rows, train_years]
         return np.hstack([covariates, years])  # [rows, covariates + train_years]
 
 
 @registry.register_model("surge_classifier")
-class SurgeLogisticRegression(base.Baseline, base.SurgeClassifier):
+class SurgeLogisticRegression(base.Tunable, base.SurgeClassifier):
     """A logistic regression of whether a flow surges on the size of last year's flow.
 
     Attributes:

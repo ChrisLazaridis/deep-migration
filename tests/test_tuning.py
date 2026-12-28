@@ -15,7 +15,17 @@ def data(flows_csv):
     return builder.build_dataset(flows_csv, "toy", dataset.YearSplit((1995, 2005), (2006, 2007), (2008, 2010)))
 
 
-@pytest.mark.parametrize("name", ["random_forest", "surge_classifier", "minakawa_mlp_rich"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "random_forest",
+        "surge_classifier",
+        "gravity_model",
+        "rolling_mean",
+        "minakawa_ggae_gravity",
+        "minakawa_mlp_rich",
+    ],
+)
 def test_tuning(data, name, monkeypatch):
     """Tune one model of each kind with a very short search, and load it with the result."""
     model_class = registry.get_model(name)

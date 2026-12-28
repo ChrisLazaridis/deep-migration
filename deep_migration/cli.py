@@ -1,4 +1,4 @@
-"""The command line: build a dataset, tune the baselines, train models and compare them."""
+"""The command line: build a dataset, tune models, train models and compare them."""
 
 import logging
 import pathlib
@@ -101,16 +101,18 @@ def build_dataset(
 @app.command()
 def tune(
     dataset_name: DatasetName,
-    model: typing.Annotated[str | None, typer.Option(help="A baseline. Default: all of them.")] = None,
+    model: typing.Annotated[
+        str | None, typer.Option(help="A model with settings to choose. Default: all of them.")
+    ] = None,
     device: Device = None,
 ):
-    """Find the best settings of the baselines on the validation years.
+    """Find the best settings of the tunable models on the validation years.
 
     An interrupted search continues where it stopped.
     """
     data = dataset.Dataset.load(dataset_name)
-    baselines = [name for name, model_class in registry.models().items() if issubclass(model_class, base.Baseline)]
-    for name in [model] if model else baselines:
+    tunable = [name for name, model_class in registry.models().items() if issubclass(model_class, base.Tunable)]
+    for name in [model] if model else tunable:
         settings = tuning.Tuner(data, name, _choose_device(device)).tune()
         typer.echo(f"{name}: {settings}")
 
@@ -123,13 +125,13 @@ def train(
 ):
     """Fit models for every evaluation year and save them.
 
-    Baselines with a search space have to be tuned first.
+    Models with settings to choose have to be tuned first.
     """
     data = dataset.Dataset.load(dataset_name)
     device = _choose_device(device)
     names = [model] if model else list(registry.models())
     for name in names:
-        # Stops here, before any training, if a baseline has not been tuned.
+        # Stops here, before any training, if a tunable model has not been tuned.
         training.create_model(name, dataset_name, device)
     for name in names:
         training.train(data, name, device)

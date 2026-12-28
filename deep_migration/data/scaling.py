@@ -1,4 +1,4 @@
-"""Puts the inputs of every model on one scale.
+"""Puts the inputs of all models that ask for scaled inputs on one scale.
 
 Skewed inputs are taken as logarithms. Then every input gets mean 0 and standard deviation 1 over all
 active corridors in the years a model trains on. A model for a later year trains on more years, so it
