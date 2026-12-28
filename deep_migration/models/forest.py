@@ -11,7 +11,7 @@ from deep_migration.models import base
 
 @registry.register_model("random_forest")
 class RandomForest(base.Baseline, base.MigrationModel):
-    """A random forest of log(1 + flow) on log(1 + last year's flow).
+    """A random forest of log(1 + flow) on last year's flow.
 
     Attributes:
         n_estimators: Number of trees.
@@ -80,7 +80,7 @@ class RandomForest(base.Baseline, base.MigrationModel):
         """Grow the forest.
 
         Args:
-            train: The training rows with `flow` and `previous_flow_1`.
+            train: The training rows with `flow` and `scaled_previous_flow_1`.
             seed: Seed of the rows that every tree draws.
         """
         self.forest = ensemble.RandomForestRegressor(
@@ -104,7 +104,7 @@ class RandomForest(base.Baseline, base.MigrationModel):
         """Forecast the migrants of every row.
 
         Args:
-            rows: Table with `previous_flow_1`.
+            rows: Table with `scaled_previous_flow_1`.
 
         Returns:
             Migrants [rows].
@@ -112,5 +112,5 @@ class RandomForest(base.Baseline, base.MigrationModel):
         return np.expm1(self.forest.predict(self._inputs(rows)))  # [rows]
 
     def _inputs(self, rows):
-        """Return log(1 + previous_flow_1) of the rows [rows, 1]."""
-        return base.log_flow(rows["previous_flow_1"].to_numpy())[:, None]  # [rows, 1]
+        """Return the scaled flow of last year [rows, 1]."""
+        return rows.select("scaled_previous_flow_1").to_numpy()  # [rows, 1]

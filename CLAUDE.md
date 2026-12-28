@@ -37,6 +37,8 @@ forecasting. These rules apply to all new code. The old code is never a model fo
   They are saved with the dataset and applied in both training and evaluation. Their rules are documented.
 - Never exclude a country by name. A corridor is left out only because a documented mask rule says so.
 - A flow that was not reported is missing, not zero. The previous flow is the last reported one.
+- Models receive scaled inputs. One rule scales them for every model, with statistics of the years that model trains
+  on, so every rolling evaluation year has its own. No model scales its inputs itself.
 - Tuning works on baselines only. Models defined by users are never tuned.
 - The project's own neural networks (Towers A/B/C, Fusion) are gone. torch-geometric stays.
 - Everything runs on GPU when one is available, without code changes.

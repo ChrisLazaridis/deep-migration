@@ -6,7 +6,7 @@ import json
 import polars as pl
 
 from deep_migration import registry
-from deep_migration.data import features, masks
+from deep_migration.data import features, masks, scaling
 
 CORRIDOR = ["origin", "destination"]
 
@@ -95,7 +95,7 @@ class Dataset:
             previous_reported.alias("previous_reported"),
         )
 
-    def _rows_with_history(self, history_years):
+    def _with_history(self, history_years):
         """Return the panel with the past flows of every row."""
         lags = [
             pl.col("known_flow").shift(lag).over(CORRIDOR).alias(f"previous_flow_{lag}")
@@ -114,24 +114,25 @@ class Dataset:
             The table described in `MigrationModel`, sorted by year, origin and destination.
         """
         first_year = self.split.train[0] + model.history_years
-        rows = self._rows_with_history(model.history_years)
+        rows = self._with_inputs(model, forecast_year)
         rows = rows.filter(pl.col("year").is_between(first_year, forecast_year - 1))
         if model.include_unreported:
             rows = rows.with_columns(pl.when(masks.is_reported_twice()).then("flow").alias("flow"))
         else:
             rows = rows.filter(masks.is_reported_twice())
-        return self._finish(rows, model, ["flow"])
+        return rows.drop("known_flow", "previous_reported")
 
     def forecast_rows(self, model, year):
         """Return the rows of all active corridors in one year, without the flow to forecast."""
-        rows = self._rows_with_history(model.history_years).filter(pl.col("year") == year)
-        return self._finish(rows, model, [])
+        rows = self._with_inputs(model, year).filter(pl.col("year") == year)
+        return rows.drop("flow", "known_flow", "previous_reported")
 
-    def _finish(self, rows, model, extra_columns):
-        """Sort the rows, keep the columns a model may see, and add its covariates."""
-        history = [f"previous_flow_{lag}" for lag in range(1, model.history_years + 1)]
-        rows = rows.sort("year", *CORRIDOR).select(*CORRIDOR, "year", *extra_columns, *history)
-        return features.add_covariates(rows, model.pair_features, model.country_features)
+    def _with_inputs(self, model, forecast_year):
+        """Return the active corridors with scaled inputs, from the second training year to the forecast year."""
+        rows = self._with_history(model.history_years)
+        rows = rows.filter(pl.col("year").is_between(self.split.train[0] + 1, forecast_year)).sort("year", *CORRIDOR)
+        rows = features.add_covariates(rows, model.pair_features, model.country_features)
+        return scaling.scale_inputs(rows, model, forecast_year)
 
     def scored_rows(self, year):
         """Return the rows on which forecasts of a year are scored.
@@ -140,6 +141,6 @@ class Dataset:
             A table with `origin`, `destination`, `year`, `flow` and `previous_flow`, sorted by
             origin and destination.
         """
-        rows = self._rows_with_history(1).filter(pl.col("year") == year, masks.is_reported_twice())
+        rows = self._with_history(1).filter(pl.col("year") == year, masks.is_reported_twice())
         rows = rows.rename({"previous_flow_1": "previous_flow"})
         return rows.select(*CORRIDOR, "year", "flow", "previous_flow").sort(*CORRIDOR)

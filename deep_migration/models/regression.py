@@ -1,7 +1,6 @@
 """The regression baselines: a gravity model of flows and a classifier of surges."""
 
 import numpy as np
-import polars as pl
 from sklearn import linear_model
 
 from deep_migration import registry
@@ -12,7 +11,8 @@ from deep_migration.models import base
 class GravityModel(base.MigrationModel):
     """A linear regression of log(1 + flow) on the gravity variables and the year.
 
-    This is the specification of Caballero Reina et al. (2024). It is not tuned.
+    This is the specification of Caballero Reina et al. (2024). It is not tuned. The scale of its inputs
+    does not change its forecasts.
 
     Attributes:
         train_years: The years seen in `fit` [train_years], one 0/1 input each.
@@ -39,7 +39,7 @@ class GravityModel(base.MigrationModel):
         """Forecast the migrants of every row.
 
         Args:
-            rows: Table with `year`, `previous_flow_1` and the covariates.
+            rows: Table with `year`, `scaled_previous_flow_1` and the covariates.
 
         Returns:
             Migrants [rows].
@@ -48,13 +48,8 @@ class GravityModel(base.MigrationModel):
 
     def _inputs(self, rows):
         """Return the regression inputs of the rows [rows, covariates + train_years]."""
-        sides = ("origin", "destination")
-        logged = [f"{side}_{name}" for side in sides for name in self.country_features]
-        covariates = rows.select(
-            pl.col(*logged, "distance_km").log(),
-            pl.col("previous_flow_1", "migrant_stock").log1p(),
-            pl.col("shares_border", "common_official_language").cast(pl.Float64),
-        ).to_numpy()  # [rows, covariates]
+        sides = [f"{side}_{name}" for side in ("origin", "destination") for name in self.country_features]
+        covariates = rows.select("scaled_previous_flow_1", *self.pair_features, *sides).to_numpy()  # [rows, covariates]
         # A year not seen in training has only zeros here, so it gets the average year effect.
         years = rows["year"].to_numpy()[:, None] == self.train_years  # [rows, train_years]
         return np.hstack([covariates, years])  # [rows, covariates + train_years]
@@ -85,7 +80,7 @@ class SurgeLogisticRegression(base.Baseline, base.SurgeClassifier):
         """Learn which flows surge. Both kinds of flow get the same total weight.
 
         Args:
-            train: The training rows with `flow` and `previous_flow_1`.
+            train: The training rows with `flow`, `previous_flow_1` and `scaled_previous_flow_1`.
             seed: Not used.
         """
         surged = base.is_surge(train["flow"].to_numpy(), train["previous_flow_1"].to_numpy())  # [rows]
@@ -98,7 +93,7 @@ class SurgeLogisticRegression(base.Baseline, base.SurgeClassifier):
         """Forecast the probability that each flow surges.
 
         Args:
-            rows: Table with `previous_flow_1`.
+            rows: Table with `scaled_previous_flow_1`.
 
         Returns:
             Probabilities between 0 and 1 [rows].
@@ -106,5 +101,5 @@ class SurgeLogisticRegression(base.Baseline, base.SurgeClassifier):
         return self.regression.predict_proba(self._inputs(rows))[:, 1]  # [rows]
 
     def _inputs(self, rows):
-        """Return log(1 + previous_flow_1) of the rows [rows, 1]."""
-        return base.log_flow(rows["previous_flow_1"].to_numpy())[:, None]  # [rows, 1]
+        """Return the scaled flow of last year [rows, 1]."""
+        return rows.select("scaled_previous_flow_1").to_numpy()  # [rows, 1]

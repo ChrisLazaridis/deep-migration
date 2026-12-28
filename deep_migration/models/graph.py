@@ -19,23 +19,6 @@ from torch_geometric import nn as geometric_nn
 from deep_migration import registry
 from deep_migration.models import base
 
-# The economic mass of a country, as in gravity models.
-LOG_MASS = (pl.col("gdp_per_capita").log() + pl.col("population").log()).alias("log_mass")
-LOG_DISTANCE = pl.col("distance_km").log().alias("log_distance")
-
-
-def _signed_log(name):
-    """Build a logarithm that accepts negative values.
-
-    Args:
-        name: Name of a numeric column.
-
-    Returns:
-        A Polars expression with sign(x) * log(1 + |x|) of the column.
-    """
-    column = pl.col(name)
-    return (column.sign() * column.abs().log1p()).alias(f"signed_log_{name}")
-
 
 @dataclasses.dataclass
 class CorridorGraph:
@@ -87,19 +70,6 @@ def corridor_nodes(rows, nodes):
         numbers = nodes.select("year", pl.col("country").alias(side), pl.col("node").alias(f"{side}_node"))
         numbered = numbered.join(numbers, on=["year", side], how="left", maintain_order="left")
     return numbered.select("origin_node", "destination_node").to_numpy().T  # [2, rows]
-
-
-def input_values(table, inputs):
-    """Compute the input channels of a node or corridor table.
-
-    Args:
-        table: The table.
-        inputs: Polars expressions, one per channel.
-
-    Returns:
-        A float64 array [table rows, channels].
-    """
-    return table.select(inputs).cast(pl.Float64).to_numpy()  # [table rows, channels]
 
 
 class GraphEncoder(nn.Module):
@@ -236,8 +206,8 @@ class GraphBaseline(base.Baseline, base.MigrationModel):
     Subclasses say which inputs they use and create their decoder.
 
     Attributes:
-        node_inputs: Polars expressions, one per node channel.
-        edge_inputs: Polars expressions, one per corridor channel.
+        country_features: The inputs of every node.
+        corridor_inputs: Columns with the inputs of every corridor.
         embedding_dims: Embedding sizes the search chooses from.
         MAX_EPOCHS: Last epoch of `fit_with_checkpoints`.
         CHECKPOINT_INTERVAL: Epochs between two checkpoints.
@@ -245,9 +215,8 @@ class GraphBaseline(base.Baseline, base.MigrationModel):
 
     include_unreported = True
     pair_features = ("distance_km",)
-    country_features = ("gdp_per_capita", "population")
-    node_inputs = (LOG_MASS,)
-    edge_inputs = (LOG_DISTANCE,)
+    country_features = ("gdp",)
+    corridor_inputs = ("distance_km",)
     embedding_dims = ()
     trials = 40
     MAX_EPOCHS = 1000
@@ -354,7 +323,7 @@ class GraphBaseline(base.Baseline, base.MigrationModel):
         return self._forecast(self._build_graph(rows))  # [rows]
 
     def _prepare_training(self, train, seed):
-        """Seed everything, fit the input scales and create the network.
+        """Seed everything and create the network.
 
         Args:
             train: The training rows, with `flow`.
@@ -366,12 +335,11 @@ class GraphBaseline(base.Baseline, base.MigrationModel):
         random.seed(seed)
         np.random.seed(seed)
         torch.manual_seed(seed)
-        self._fit_scales(train)
         graph = self._build_graph(train)
         target, weight = self._build_targets(train)  # [rows], [rows]
         # The encoder has to be created before the decoder: the initial weights depend on the order.
-        encoder = GraphEncoder(len(self.node_inputs), self.encoder_layers, self.embedding_dim, self.dropout)
-        decoder = self._build_decoder(len(self.edge_inputs))
+        encoder = GraphEncoder(len(self.country_features), self.encoder_layers, self.embedding_dim, self.dropout)
+        decoder = self._build_decoder(len(self.corridor_inputs))
         self.network = GraphNetwork(encoder, decoder).to(self.device)
         return graph, target, weight
 
@@ -434,15 +402,6 @@ class GraphBaseline(base.Baseline, base.MigrationModel):
         weight = torch.tensor(table["weight"].to_numpy(), dtype=torch.float32, device=self.device)  # [rows]
         return target, weight
 
-    def _fit_scales(self, train):
-        """Leave the inputs as they are, as in the paper.
-
-        Args:
-            train: The training rows.
-        """
-        self.node_mean, self.node_std = 0.0, 1.0
-        self.edge_mean, self.edge_std = 0.0, 1.0
-
     def _build_graph(self, rows):
         """Turn a table of corridors into the merged graph of its years.
 
@@ -453,10 +412,8 @@ class GraphBaseline(base.Baseline, base.MigrationModel):
             A `CorridorGraph` on `device`.
         """
         nodes = country_nodes(rows, self.country_features)
-        node_values = input_values(nodes, self.node_inputs)  # [nodes, node_channels]
-        node_values = (node_values - self.node_mean) / self.node_std  # [nodes, node_channels]
-        edge_values = input_values(rows, self.edge_inputs)  # [rows, edge_channels]
-        edge_values = (edge_values - self.edge_mean) / self.edge_std  # [rows, edge_channels]
+        node_values = nodes.select(self.country_features).to_numpy()  # [nodes, node_channels]
+        corridor_values = rows.select(self.corridor_inputs).to_numpy()  # [rows, edge_channels]
 
         corridors = torch.tensor(corridor_nodes(rows, nodes), dtype=torch.long, device=self.device)  # [2, rows]
         has_flow = torch.tensor((rows["previous_flow_1"] > 0).to_numpy(), device=self.device)  # [rows]
@@ -464,7 +421,9 @@ class GraphBaseline(base.Baseline, base.MigrationModel):
             node_values=torch.tensor(node_values, dtype=torch.float32, device=self.device),  # [nodes, node_channels]
             edge_index=corridors[:, has_flow],  # [2, edges]
             corridors=corridors,  # [2, rows]
-            corridor_values=torch.tensor(edge_values, dtype=torch.float32, device=self.device),  # [rows, edge_channels]
+            corridor_values=torch.tensor(
+                corridor_values, dtype=torch.float32, device=self.device
+            ),  # [rows, edge_channels]
         )
 
 
@@ -555,7 +514,7 @@ class MinakawaMlpPaper(MlpGraphBaseline):
 
 @registry.register_model("minakawa_mlp_rich")
 class MinakawaMlpRich(MlpGraphBaseline):
-    """Graph encoder with a neural decoder, fed many standardised covariates."""
+    """Graph encoder with a neural decoder, fed many covariates."""
 
     pair_features = (
         "distance_km",
@@ -566,6 +525,7 @@ class MinakawaMlpRich(MlpGraphBaseline):
         "migrant_stock",
     )
     country_features = (
+        "gdp",
         "gdp_per_capita",
         "population",
         "inflation",
@@ -577,6 +537,8 @@ class MinakawaMlpRich(MlpGraphBaseline):
         "under5_mortality",
         "life_expectancy",
         "conflict_deaths",
+        "armed_conflict",
+        "war",
         "share_christian",
         "share_jewish",
         "share_muslim",
@@ -584,53 +546,6 @@ class MinakawaMlpRich(MlpGraphBaseline):
         "share_buddhist",
         "share_not_religious",
     )
-    node_inputs = (
-        LOG_MASS,
-        pl.col("gdp_per_capita").log().alias("log_gdp_per_capita"),
-        pl.col("population").log().alias("log_population"),
-        pl.col("inflation"),
-        pl.col("unemployment"),
-        _signed_log("foreign_investment"),
-        _signed_log("trade_share"),
-        pl.col("urban_share"),
-        pl.col("women_in_labour_force"),
-        _signed_log("under5_mortality"),
-        pl.col("life_expectancy"),
-        pl.col("conflict_deaths").log1p().alias("log_conflict_deaths"),
-        (pl.col("conflict_deaths") >= 25).alias("conflict"),
-        (pl.col("conflict_deaths") >= 1000).alias("war"),
-        pl.col("share_christian"),
-        pl.col("share_jewish"),
-        pl.col("share_muslim"),
-        pl.col("share_hindu"),
-        pl.col("share_buddhist"),
-        pl.col("share_not_religious"),
-    )
-    edge_inputs = (
-        LOG_DISTANCE,
-        pl.col("shares_border"),
-        pl.col("common_official_language"),
-        pl.col("colonial_tie"),
-        pl.col("visa_needed"),
-        pl.col("migrant_stock").log1p().alias("log_migrant_stock"),
-        pl.col("previous_flow_1").log1p().alias("log_previous_flow"),
-    )
+    corridor_inputs = (*pair_features, "scaled_previous_flow_1")
     embedding_dims = (8, 16, 32, 64)
     hidden_widths = (32, 64, 128, 256)
-
-    def _fit_scales(self, train):
-        """Keep the mean and standard deviation of every input over the training rows.
-
-        Nodes are counted once each. Corridors include those without a reported flow. An input that
-        never changes is only centred.
-
-        Args:
-            train: The training rows.
-        """
-        nodes = country_nodes(train, self.country_features)
-        node_values = input_values(nodes, self.node_inputs)  # [nodes, node_channels]
-        edge_values = input_values(train, self.edge_inputs)  # [rows, edge_channels]
-        self.node_mean = node_values.mean(axis=0)  # [node_channels]
-        self.node_std = np.where(node_values.std(axis=0) == 0, 1, node_values.std(axis=0))  # [node_channels]
-        self.edge_mean = edge_values.mean(axis=0)  # [edge_channels]
-        self.edge_std = np.where(edge_values.std(axis=0) == 0, 1, edge_values.std(axis=0))  # [edge_channels]

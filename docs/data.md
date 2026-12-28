@@ -20,8 +20,13 @@
   (Yugoslavia, Serbia and Montenegro, the Soviet Union, Czechoslovakia) hold 1% of all reported migrants, mostly
   before 2007. `build-dataset` prints the codes it leaves out.
 
-The rules are in [masks.py](../deep_migration/data/masks.py) and
-[dataset.py](../deep_migration/data/dataset.py).
+- **Scaling:** every model gets its inputs already scaled, by one rule. Skewed inputs are first taken as logarithms.
+  Then every input gets mean 0 and standard deviation 1. Both are measured over all active corridors in the years the
+  model trains on, so each evaluation year has its own scales: a model for 2021 uses the years up to 2020. A country
+  covariate has one scale for origins and destinations. The past flows also stay available in migrants.
+
+The rules are in [masks.py](../deep_migration/data/masks.py), [dataset.py](../deep_migration/data/dataset.py) and
+[scaling.py](../deep_migration/data/scaling.py).
 
 ## What each model is fed
 
@@ -34,12 +39,13 @@ All inputs are from the year before the forecast.
 | `destination_scaled_persistence` | Flows of the last 2 years |
 | `random_forest`, `surge_classifier` | Flow of the last year |
 | `gravity_model` | Flow of the last year, migrant stock, distance, border, official language; population, GDP per capita and unemployment of both countries. Each training year has its own level, and forecasts use the average level |
-| `minakawa_ggae_gravity`, `minakawa_mlp_paper` | GDP (GDP per capita × population) of all countries, distance, and the graph of last year's flows |
+| `minakawa_ggae_gravity`, `minakawa_mlp_paper` | GDP of all countries, distance, and the graph of last year's flows |
 | `minakawa_mlp_rich` | As above, plus population, GDP per capita, inflation, unemployment, foreign investment, trade, urban share, women in the labour force, under-5 mortality, life expectancy, conflict, religion, border, official language, colonial tie, visa, migrant stock and flow of the last year |
 
-Flows, population, GDP, distance and migrant stock enter as logarithms, and so does unemployment in `gravity_model`.
-`minakawa_mlp_rich` also takes logarithms of foreign investment, trade, under-5 mortality and conflict deaths, and
-standardises its inputs on the training rows.
+The fixed rules (the first three rows) use past flows in migrants. All other models use the scaled inputs. These are
+taken as logarithms first: flows, migrant stock, distance, population and its density, labour force, GDP and its growth, GDP per
+capita, inflation, unemployment, foreign investment, trade, remittances, under-5 mortality and conflict
+deaths. Models that learn a flow learn log(1 + flow).
 
 ## Covariates
 
@@ -57,6 +63,7 @@ for a covariate by the name below. A dataset can have years from 1961 to 2026.
 | `unemployment`, `labour_force`, `women_in_labour_force` | %, persons, % | 1990/1991–2025 | World Bank |
 | `urban_share`, `secondary_enrolment` | % | 1960/1970–2025 | World Bank |
 | `conflict_deaths` | deaths in the year | 1989–2025 | UCDP Organized Violence |
+| `armed_conflict`, `war` | 1 from 25 and from 1,000 deaths in the year on, else 0 | 1989–2025 | UCDP Organized Violence |
 | `share_christian`, `share_jewish`, `share_muslim`, `share_hindu`, `share_buddhist`, `share_not_religious` | share of these six groups together | every 5 years, 1960–2010 | World Religion Project |
 
 - **Fallbacks** are scaled to the World Bank level in the nearest year that both have, so that a change of source does
@@ -79,8 +86,7 @@ for a covariate by the name below. A dataset can have years from 1961 to 2026.
 
 **Visa:** needed means a visa, an e-visa or an electronic authorisation before the trip, or no admission at all. Not
 needed means visa-free or a visa on arrival. Entry bans during the pandemic count as no admission, which raises the
-share in 2021. In 2017 the source does not show electronic authorisations, so those
-count as visa-free that year.
+share in 2021. In 2017 the source does not show electronic authorisations, so those count as visa-free that year.
 
 **Migrant stock:** Japan, South Korea, Colombia and Costa Rica do not report to the OECD, so they always use the UN. It
 has a number every five years, and each is used from its own year on. For some countries, such as Japan, the UN counts

@@ -91,4 +91,7 @@ def _add_yearly_pair_feature(rows, name):
     if name == "migrant_stock":
         return rows.with_columns(pl.col(name).fill_null(0))
     medians = table.group_by("year").agg(pl.col(name).median().alias("median")).sort("year")
-    return rows.join_asof(medians, on="year").with_columns(pl.col(name).fill_null(pl.col("median"))).drop("median")
+    rows = rows.join_asof(medians, on="year").with_columns(pl.col(name).fill_null(pl.col("median"))).drop("median")
+    if rows[name].null_count():
+        raise ValueError(f"These covariates do not reach back to {rows['year'].min() - 1}: {name}.")
+    return rows

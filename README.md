@@ -83,6 +83,8 @@ class MyModel(base.MigrationModel):
 - `train` and `rows` are Polars tables with one row per corridor and year. Their columns are `origin`,
   `destination`, `year`, `previous_flow_1` to `previous_flow_3`, `distance_km`, `origin_population` and
   `destination_population`. `train` also has `flow`, the number to learn.
+- The covariates arrive scaled, with mean 0 and standard deviation 1 over the training years. The past flows are in
+  migrants, and `scaled_previous_flow_1` to `scaled_previous_flow_3` hold their scaled versions.
 - `predict` returns the expected number of migrants for each row, in the same order.
 - Any library works. For a neural network, put it on `self.device`.
 - To forecast the probability of a surge instead, extend `base.SurgeClassifier`.

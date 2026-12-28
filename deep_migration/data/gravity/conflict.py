@@ -14,8 +14,9 @@ def build():
     """Build the deaths in organised violence per country and year.
 
     Returns:
-        A table with `country`, `year` (Int32), `feature` ("conflict_deaths"), `value` (Float64,
-        deaths in that year) and `source`, sorted by country and year.
+        A table with `country`, `year` (Int32), `feature`, `value` (Float64) and `source`, sorted by
+        country and year. The features are "conflict_deaths" (deaths in that year), "armed_conflict"
+        (1 from 25 deaths on) and "war" (1 from 1,000 deaths on).
     """
     # 1. Read the only CSV file of the download, one row per state and year
     with zipfile.ZipFile(sources.raw_file("ucdp")) as archive:
@@ -28,7 +29,12 @@ def build():
     return (
         states.filter(~pl.col("country_id").is_in(state_numbers.LEFT_OUT))
         .group_by(country.alias("country"), pl.col("year").cast(pl.Int32))
-        .agg(deaths.sum().alias("value"))  # [country_years, 3]
-        .select("country", "year", pl.lit("conflict_deaths").alias("feature"), "value", pl.lit("UCDP").alias("source"))
-        .sort("country", "year")  # [country_years, 5]
+        .agg(deaths.sum().alias("conflict_deaths"))  # [country_years, 3]
+        .with_columns(
+            (pl.col("conflict_deaths") >= 25).cast(pl.Float64).alias("armed_conflict"),
+            (pl.col("conflict_deaths") >= 1000).cast(pl.Float64).alias("war"),
+        )
+        .unpivot(index=["country", "year"], variable_name="feature", value_name="value")  # [3 * country_years, 4]
+        .with_columns(pl.lit("UCDP").alias("source"))
+        .sort("country", "year", "feature")
     )

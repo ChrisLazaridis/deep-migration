@@ -1,10 +1,10 @@
 """Checks that a CSV becomes a dataset with the right rows."""
 
 import polars as pl
+import pytest
 
 from deep_migration.data import builder
 from deep_migration.data import dataset
-from deep_migration.data.gravity import store
 from deep_migration.models import rules
 
 
@@ -42,9 +42,13 @@ def test_dataset(flows_csv):
     # Afghanistan to Canada had no flow above zero in the training years.
     assert corridor(data.forecast_rows(WithCovariates, 2010), "AFG", "CAN").is_empty()
 
-    # The past flow and the covariates are those of the year before.
+    # The past flow is that of the year before.
     row = corridor(data.forecast_rows(WithCovariates, 2008), "IND", "DEU").row(0, named=True)
     flows = corridor(data.flows, "IND", "DEU")
-    population = store.country_features(["population"]).filter(country="IND", year=2007)
     assert row["previous_flow_1"] == flows.filter(year=2007)["flow"].item()
-    assert row["origin_population"] == population["population"].item()
+
+    # Inputs are scaled over all corridors in the training years. The graph models see all of them.
+    WithCovariates.include_unreported = True
+    inputs = data.training_rows(WithCovariates, 2008).select("scaled_previous_flow_1", "distance_km").to_numpy()
+    assert inputs.mean(axis=0) == pytest.approx([0, 0])
+    assert inputs.std(axis=0) == pytest.approx([1, 1])
