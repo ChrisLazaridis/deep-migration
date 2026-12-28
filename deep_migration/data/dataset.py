@@ -113,9 +113,7 @@ class Dataset:
         Returns:
             The table described in `MigrationModel`, sorted by year, origin and destination.
         """
-        first_year = self.split.train[0] + model.history_years
-        rows = self._with_inputs(model, forecast_year)
-        rows = rows.filter(pl.col("year").is_between(first_year, forecast_year - 1))
+        rows = self._with_inputs(model, forecast_year).filter(pl.col("year") < forecast_year)
         if model.include_unreported:
             rows = rows.with_columns(pl.when(masks.is_reported_twice()).then("flow").alias("flow"))
         else:
@@ -128,9 +126,12 @@ class Dataset:
         return rows.drop("flow", "known_flow", "previous_reported")
 
     def _with_inputs(self, model, forecast_year):
-        """Return the active corridors with scaled inputs, from the second training year to the forecast year."""
+        """Return the active corridors with scaled inputs, for the years a model trains on and the forecast year."""
+        first_year = self.split.train[0] + model.history_years
+        if first_year >= forecast_year:
+            raise ValueError(f"'{model.name}' has no year to train on before {forecast_year}. Use a longer training period.")
         rows = self._with_history(model.history_years)
-        rows = rows.filter(pl.col("year").is_between(self.split.train[0] + 1, forecast_year)).sort("year", *CORRIDOR)
+        rows = rows.filter(pl.col("year").is_between(first_year, forecast_year)).sort("year", *CORRIDOR)
         rows = features.add_covariates(rows, model.pair_features, model.country_features)
         return scaling.scale_inputs(rows, model, forecast_year)
 

@@ -46,8 +46,9 @@ class MigrationModel(abc.ABC):
     `previous_flow_<history_years>`, the `pair_features`, and every country feature twice, as
     `origin_<feature>` and `destination_<feature>`. All covariates are from the year before.
 
-    The covariates arrive scaled, with mean 0 and standard deviation 1 over the training years. The
-    past flows arrive twice: in migrants, and scaled as `scaled_previous_flow_1` and so on.
+    The covariates arrive scaled: mean 0 and standard deviation 1 over all active corridors in the years
+    the model trains on. The past flows arrive twice: in migrants, and scaled as
+    `scaled_previous_flow_1` and so on.
 
     Subclasses list their inputs with the class attributes below and implement `fit` and
     `predict`. Their constructor arguments are the settings that tuning may choose.

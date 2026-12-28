@@ -154,7 +154,9 @@ def save_sampler(path, study, trial):
         study: The Optuna study.
         trial: The finished trial. Optuna passes it to every callback, but it is not needed.
     """
-    joblib.dump(study.sampler, path)
+    unfinished = path.with_suffix(".unfinished")
+    joblib.dump(study.sampler, unfinished)
+    unfinished.replace(path)  # so that an interruption never leaves half a file
 
 
 def shortlist(results):

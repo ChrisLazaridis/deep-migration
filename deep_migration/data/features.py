@@ -87,11 +87,10 @@ def _add_yearly_pair_feature(rows, name):
     A corridor without one gets the median of the last year with data. Migrant stock is 0 instead.
     """
     table = store.yearly_pair_feature(name).with_columns(pl.col("year") + 1).sort("year")
+    if rows["year"].min() < table["year"].min():
+        raise ValueError(f"These covariates do not reach back to {rows['year'].min() - 1}: {name}.")
     rows = rows.join_asof(table, on="year", by=["origin", "destination"], check_sortedness=False)
     if name == "migrant_stock":
         return rows.with_columns(pl.col(name).fill_null(0))
     medians = table.group_by("year").agg(pl.col(name).median().alias("median")).sort("year")
-    rows = rows.join_asof(medians, on="year").with_columns(pl.col(name).fill_null(pl.col("median"))).drop("median")
-    if rows[name].null_count():
-        raise ValueError(f"These covariates do not reach back to {rows['year'].min() - 1}: {name}.")
-    return rows
+    return rows.join_asof(medians, on="year").with_columns(pl.col(name).fill_null(pl.col("median"))).drop("median")

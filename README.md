@@ -26,7 +26,8 @@ uv run deep-migration build-dataset flows.csv --name oecd \
 ```
 
 **2. Tune the baselines.** This finds their settings on the validation years. Leave out `--model` to tune all.
-If the search is interrupted, run the command again and it continues. To start over, delete the model's folder in `runs/`.
+If the search is interrupted, run the command again and it continues. To start over, delete the model's folder in
+`runs/`. Do that too if you build a different dataset under an old name.
 
 ```bash
 uv run deep-migration tune --dataset oecd --model random_forest
@@ -83,8 +84,8 @@ class MyModel(base.MigrationModel):
 - `train` and `rows` are Polars tables with one row per corridor and year. Their columns are `origin`,
   `destination`, `year`, `previous_flow_1` to `previous_flow_3`, `distance_km`, `origin_population` and
   `destination_population`. `train` also has `flow`, the number to learn.
-- The covariates arrive scaled, with mean 0 and standard deviation 1 over the training years. The past flows are in
-  migrants, and `scaled_previous_flow_1` to `scaled_previous_flow_3` hold their scaled versions.
+- The covariates arrive scaled: mean 0 and standard deviation 1 over all active corridors in the years the model
+  trains on. The past flows are in migrants, and `scaled_previous_flow_1` to `scaled_previous_flow_3` hold their scaled versions.
 - `predict` returns the expected number of migrants for each row, in the same order.
 - Any library works. For a neural network, put it on `self.device`.
 - To forecast the probability of a surge instead, extend `base.SurgeClassifier`.

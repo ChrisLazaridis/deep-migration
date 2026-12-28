@@ -73,5 +73,5 @@ def _scale(rows, name, columns, measured_columns, forecast_year):
         values = values.sign() * values.abs().log1p()
     rows = rows.with_columns(values)
     measured = rows.filter(pl.col("year") < forecast_year).select(measured_columns).to_numpy()  # [rows, columns]
-    deviation = measured.std() or 1
+    deviation = measured.std() if measured.min() < measured.max() else 1
     return rows.with_columns((pl.col(columns) - measured.mean()) / deviation)
