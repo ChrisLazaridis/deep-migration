@@ -93,6 +93,11 @@ class MyModel(base.MigrationModel):
 [docs/data.md](docs/data.md) lists all covariates. The interface is documented in
 [models/base.py](deep_migration/models/base.py).
 
+## Licence
+
+The code is under the [MIT licence](LICENSE). The data tables stay under the terms of their sources, which are listed in
+[docs/data.md](docs/data.md#credits-and-licences).
+
 ## Tests
 
 ```bash

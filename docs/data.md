@@ -99,6 +99,25 @@ The hand-made choices are listed at the top of [pairs.py](../deep_migration/data
 migrant stock that was never reported is 0. A corridor without a known distance gets the median over all corridors for
 every fixed covariate.
 
+## Credits and licences
+
+The tables in this repository are derived from the sources below: recoded, joined, and filled as described above. They
+stay under the terms of their sources, not under the licence of the code.
+
+| Source | Please cite | Terms |
+|---|---|---|
+| [World Bank](https://datatopics.worldbank.org/world-development-indicators/) | World Bank (2026), World Development Indicators | CC BY 4.0 |
+| [UN Population Division](https://population.un.org/wpp/) | United Nations (2024), World Population Prospects 2024 | CC BY 3.0 IGO |
+| [UN Population Division](https://www.un.org/development/desa/pd/content/international-migrant-stock) | United Nations (2024), International Migrant Stock 2024 | CC BY 3.0 IGO |
+| [OECD](https://data-explorer.oecd.org/) | OECD, International Migration Database | [OECD terms](https://www.oecd.org/en/about/terms-conditions.html), by default CC BY 4.0 |
+| [Penn World Table 11.0](https://www.rug.nl/ggdc/productivity/pwt/) | Feenstra, Inklaar and Timmer (2015), The Next Generation of the Penn World Table, American Economic Review 105(10) | CC BY 4.0 |
+| [UCDP](https://ucdp.uu.se/downloads/) | Uppsala Conflict Data Program, Organized Violence dataset 26.1 | CC BY 4.0 |
+| [CEPII Gravity](https://www.cepii.fr/CEPII/en/bdd_modele/bdd_modele_item.asp?id=8), version 202211 | Conte, Cotterlaz and Mayer (2022), The CEPII Gravity Database, CEPII Working Paper 2022-05 | Etalab 2.0 |
+| [CEPII GeoDist](https://www.cepii.fr/CEPII/en/bdd_modele/bdd_modele_item.asp?id=6) | Mayer and Zignago (2011), Notes on CEPII's distances measures, CEPII Working Paper 2011-25 | Etalab 2.0 |
+| [World Religion Project](https://correlatesofwar.org/data-sets/world-religion-data/) | Maoz and Henderson (2013), The World Religion Dataset, 1945–2010, International Interactions 39 | None stated |
+| [DEMIG VISA](https://www.migrationinstitute.net/demig-data) | DEMIG (2015), DEMIG VISA, version 1.4, Full Edition, International Migration Institute, University of Oxford | © DEMIG June 2015, all rights reserved |
+| Passport Index, [2017–2025](https://github.com/ilyankou/passport-index-dataset) and [2026](https://github.com/imorte/passport-index-data) | passportindex.org, collected by Ilya Ilyankou and imorte | MIT for 2017–2025; the 2026 collection grants no rights to the data |
+
 ## Rebuild the tables
 
 `python -m deep_migration.data.gravity.build` rebuilds them from the raw files in `Data/gravity/`. It downloads most
