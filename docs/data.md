@@ -71,11 +71,15 @@ for a covariate by the name below. A dataset can have years from 1961 to 2026.
 | `common_official_language`, `common_spoken_language` | 0 or 1 | CEPII Gravity 2022; 13 small countries and territories use a related country, such as France for Monaco |
 | `colonial_tie` | 0 or 1, one ever ruled the other | CEPII GeoDist, then CEPII Gravity 2022 |
 | `visa_needed` | 0 or 1, by year | DEMIG VISA for 1990–2013, Passport Index for 2017–2026. 2014–2016 take the value of 2013 |
-| `migrant_stock` | persons born in the origin who live in the destination, by year | OECD |
+| `migrant_stock` | persons born in the origin who live in the destination, by year | OECD; UN International Migrant Stock 2024 for the years before a destination reports to the OECD |
 
 **Visa:** needed means a visa, an e-visa or an electronic authorisation before the trip, or no admission at all. Not
 needed means visa-free or a visa on arrival. In 2017 the source does not show electronic authorisations, so those
 count as visa-free that year.
+
+**Migrant stock:** Japan, South Korea, Colombia and Costa Rica do not report to the OECD, so they always use the UN. It
+has a number every five years, and each is used from its own year on. For some countries, such as Japan, the UN counts
+foreign citizens instead of people born abroad.
 
 The hand-made choices are listed at the top of [pairs.py](../deep_migration/data/gravity/pairs.py). Twelve small
 territories have no known distance. A missing distance, border, language or tie becomes the median over all corridors. A migrant stock that was never
