@@ -1,0 +1,53 @@
+# Deep Migration: rules for this repo
+
+This repo is being rebuilt from scratch as a small framework for annual bilateral migration
+forecasting. These rules apply to all new code. The old code is never a model for style or structure.
+
+## Code
+
+- Human readable first. No dense one-liners, no clever tricks, no safeguards nobody asked for.
+- No assertion for everything, no fingerprinting or hashing layers, no manifests, no "scientific protocol".
+  Validate user input once, where it enters, with a clear error message.
+- Functions do one thing and stay under about 80 lines (soft limit). Never define a function inside a function.
+- Every function, method and class has a clear, informative docstring.
+- Clean OOP: small classes with one responsibility. Extending the framework means subclassing and registering.
+- Imports go at the top of the module that needs them. Import modules, and only the ones that module uses.
+- Vectorise wherever possible. No Python loops over rows, countries or corridors.
+- Tests are minimal: one for building a dataset, one for tuning, one CLI smoke test. No test per function.
+
+## Structure
+
+- Main modules: models, data, registry, CLI (typer), reporting (includes visualisation).
+- At most one level of submodules inside a main module.
+- CLI commands: build a dataset from a CSV, tune baselines on it, train models on it, compare trained models.
+  Training and evaluation are separate steps.
+
+## Data and modelling
+
+- All table operations use the newest Polars. All artifacts are parquet.
+- Input data has the OECD shape: ISO3 origin, ISO3 destination, year, inflow.
+- Covariate (gravity) data is cached and committed, with explicit source fallbacks per variable and year.
+- All covariate data is committed to the public repo, including DEMIG visa and World Religion Project data.
+  The owner handles permissions for those two. Every source is credited in the data docs.
+- Only use indicators their source still publishes. Drop retired ones.
+- Money is inflation-adjusted (constant US$) or a share of GDP. Never feed a model current-US$ values.
+- Train, validation and evaluation splits are always by year. Features for year Y use data up to Y-1 only.
+- A dataset is one CSV plus one named year split. Another split is another dataset.
+- Corridor masks are built when the dataset is built, from training years only, never from evaluation years.
+  They are saved with the dataset and applied in both training and evaluation. Their rules are documented.
+- Never exclude a country by name. A corridor is left out only because a documented mask rule says so.
+- A flow that was not reported is missing, not zero. The previous flow is the last reported one.
+- Tuning works on baselines only. Models defined by users are never tuned.
+- The project's own neural networks (Towers A/B/C, Fusion) are gone. torch-geometric stays.
+- Everything runs on GPU when one is available, without code changes.
+- Use the newest library versions. The one exception is PyTorch: it stays at 2.14.1 with CUDA 12.6, because newer
+  releases need NVIDIA driver 580 and the GPU server has driver 570.
+
+## Docs
+
+- Brief, and about usage and data: how to run it, and exactly which data each model is fed.
+
+## Repo
+
+- The rebuild happens on a new branch of this repo. The thesis version is tagged first and stays reachable.
+- GPU runs are tested by the owner on a GPU server; this laptop is CPU only.

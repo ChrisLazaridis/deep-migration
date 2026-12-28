@@ -1,121 +1,97 @@
 # Deep Migration
 
-![Python](https://img.shields.io/badge/Python-3.10%20%7C%203.11-3776AB?logo=python&logoColor=white)
-![uv](https://img.shields.io/badge/managed%20with-uv-DE5FE9?logo=uv&logoColor=black)
-![PyTorch](https://img.shields.io/badge/PyTorch-2.1.0-EE4C2C?logo=pytorch&logoColor=white)
-![Version](https://img.shields.io/badge/version-1.0.0-4C1)
-![License](https://img.shields.io/badge/license-MIT-green)
-![Thesis](https://img.shields.io/badge/Undergraduate%20Thesis-2025--2026-2F5D8C)
+A small framework for yearly forecasts of migration between countries. You give it a CSV of flows. It turns
+the CSV into a dataset, tunes a set of baselines on it, and compares them with any model you write.
 
-**Deep Migration** is the research codebase developed for an undergraduate thesis on **migration forecasting** using temporal graph learning, structured covariates, classical machine-learning baselines, and model fusion.
+The covariates (population, income, distance, visas, conflict and so on) are part of the package, so there is
+nothing to download. See [docs/data.md](docs/data.md) for their sources and for what each model is fed.
 
-## Thesis
+## Install
 
-- **Author:** Christos Lazaridis
-- **Institution:** University of Piraeus
-- **Academic year:** 2025–2026
-- **Supervisor:** Dr. Dionisios Sotiropoulos
-- **Topic:** Temporal forecasting of migration-related inflows using graph-based and machine-learning models
-
-The primary target is the annual **OECD B.1 inflow of foreign population by nationality into a reporting destination**. In the graph representation, edges are oriented as:
-
-```text
-CITIZENSHIP -> REF_AREA
-```
-
-This should not be interpreted as a conventional previous-residence origin–destination migration-flow matrix.
-
-## Data
-
-The project combines OECD migration data with demographic, economic, geographic, policy, conflict, and cultural covariates.
-
-Main sources include:
-
-- **OECD B.1** annual inflows of foreign population by nationality
-- **OECD stock data**
-- **World Bank / WDI**
-- **Penn World Table (PWT)**
-- **UCDP** conflict data
-- **CEPII** geographic and historical relationship variables
-- **DEMIG** migration-policy data
-- **Passport Index** policy / mobility information
-- **World Religion Database / WRP-derived data**
-
-Raw data and frozen experiment data artifacts are **not distributed through this Git repository**. Their sources, expected layout, derived artifacts, and relevant assumptions are documented in [`DATA.md`](DATA.md).
-
-## Results
-
-Publication-facing derived results are included under:
-
-```text
-Results/oecd_temporal_migration/reporting/
-```
-
-This directory contains summary tables, model-comparison tables, per-year metrics, paired-comparison outputs, and generated plots.
-
-Three high-volume corridor-level diagnostic tables are intentionally **not versioned in Git** because of their size:
-
-```text
-scientific_corridor_metrics.csv
-scientific_bilateral_diagnostics.csv
-scientific_bilateral_sets.csv
-```
-
-These are derived reporting artifacts rather than required model inputs or primary summary results. The remaining reporting outputs contain the compact metrics and plots used for inspection and publication-facing analysis.
-
-## Requirements
-
-- Python **3.10 or 3.11**
-- [`uv`](https://docs.astral.sh/uv/)
-- PyTorch **2.1.0**
-- Dependencies declared in [`pyproject.toml`](pyproject.toml)
-- Exact resolved environment stored in [`uv.lock`](uv.lock)
-
-The canonical project Python version is recorded in [`.python-version`](.python-version).
-
-## Setup
+You need Python 3.12 and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-uv python install 3.10
-uv sync --locked --extra test
+uv sync --extra cpu     # laptop
+uv sync --extra cuda    # server with an NVIDIA GPU
 ```
 
-Run the portable test suite:
+## Use
+
+**1. Make a dataset.** The CSV has the columns `origin`, `destination` (ISO3 codes), `year` and `inflow`, or it
+is an export of the OECD migration database. A dataset is one CSV with one split by years.
 
 ```bash
-uv run pytest -q
+uv run deep-migration build-dataset flows.csv --name oecd \
+    --train 1995-2015 --validation 2016-2018 --evaluation 2019-2023
 ```
 
-Data-dependent validation and full experiment execution additionally require the datasets/artifacts described in [`DATA.md`](DATA.md).
+**2. Tune the baselines.** This finds their settings on the validation years. Leave out `--model` to tune all.
+If the search is interrupted, run the command again and it continues. To start over, delete the model's folder in `runs/`.
 
-See the [experiment runner guide](Run_Management/OECD_Temporal_Migration/README.md) for the comparison HPO, optional neural HPO, rolling training, evaluation, and DGX CUDA check.
-
-## Repository Structure
-
-```text
-Code/                  Models, training, HPO, evaluation, and data tooling
-Run_Management/        Experiment orchestration used for the thesis runs
-Results/
-  oecd_temporal_migration/
-    reporting/          Public tables, plots, and derived final reports
+```bash
+uv run deep-migration tune --dataset oecd --model random_forest
 ```
 
-The following local paths are expected by data-dependent workflows but are intentionally not versioned:
+**3. Train.** Every evaluation year gets its own model, trained on all years before it. Models with a random part
+are trained with 5 seeds.
 
-```text
-Data/
-Code/Graph_data/
-Code/Gravity/csvs/
+```bash
+uv run deep-migration train --dataset oecd
 ```
 
-## Documentation
+**4. Compare.** This scores all trained models on the evaluation years. Differences are taken from the model you
+name, or from last year's flow (`persistence`) if you name none.
 
-- [`METHODOLOGY.md`](METHODOLOGY.md) — forecasting protocol, models, evaluation, and experimental design
-- [`DATA.md`](DATA.md) — datasets, expected layout, provenance, and data-specific assumptions
-- [`RUNBOOK.md`](RUNBOOK.md) — environment setup and experiment commands
+```bash
+uv run deep-migration compare --dataset oecd --model my_model
+```
 
-## License
+The GPU is used if there is one. Choose a card with `--device cuda:0`, or the CPU with `--device cpu`.
 
-The source code in this repository is released under the [MIT License](LICENSE).
+| Folder | Content |
+|---|---|
+| `datasets/<name>/` | Flows, active corridors and the year split |
+| `runs/<name>/<model>/` | Chosen settings, all tuning trials and the fitted models |
+| `reports/<name>/` | Tables (parquet) and plots |
 
-External datasets, reconstructed datasets, and third-party resources referenced by this project are **not relicensed by this repository** and remain subject to their respective providers' terms and licenses.
+## Add your own model
+
+Put a file in `deep_migration/models/`. It is found automatically.
+
+```python
+from deep_migration import registry
+from deep_migration.models import base
+
+
+@registry.register_model("my_model")
+class MyModel(base.MigrationModel):
+    """Forecasts the mean of the last three years."""
+
+    history_years = 3
+    pair_features = ("distance_km",)
+    country_features = ("population",)
+
+    def fit(self, train, seed):
+        """Nothing to learn."""
+
+    def predict(self, rows):
+        """Return one forecast per row."""
+        past_flows = rows.select("previous_flow_1", "previous_flow_2", "previous_flow_3")
+        return past_flows.mean_horizontal().to_numpy()
+```
+
+- `train` and `rows` are Polars tables with one row per corridor and year. Their columns are `origin`,
+  `destination`, `year`, `previous_flow_1` to `previous_flow_3`, `distance_km`, `origin_population` and
+  `destination_population`. `train` also has `flow`, the number to learn.
+- `predict` returns the expected number of migrants for each row, in the same order.
+- Any library works. For a neural network, put it on `self.device`.
+- To forecast the probability of a surge instead, extend `base.SurgeClassifier`.
+
+[docs/data.md](docs/data.md) lists all covariates. The interface is documented in
+[models/base.py](deep_migration/models/base.py).
+
+## Tests
+
+```bash
+uv run pytest
+```

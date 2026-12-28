@@ -1,9 +1,0 @@
-logs/*
-!logs/.gitkeep
-pids/*
-!pids/.gitkeep
-state/*
-!state/.gitkeep
-jobs/
-runtime/
-scratch/
