@@ -15,10 +15,19 @@
   graph models also see the other active corridors, as part of the graph, but do not learn from their flows.
 - **Unreported flows** are missing, not zero. Where a model needs a past flow that was not reported, it gets the
   last reported one, or 0 if there was none.
-- **Rows that are not used:** codes in the CSV that are not present countries, and people who move within their own
-  country. In the OECD file these codes are totals, regions, stateless people and former states. The former states
-  (Yugoslavia, Serbia and Montenegro, the Soviet Union, Czechoslovakia) hold 1% of all reported migrants, mostly
-  before 2007. `build-dataset` prints the codes it leaves out.
+- **Former states:** some destinations report migrants from Yugoslavia, Serbia and Montenegro, the Soviet Union or
+  Czechoslovakia. In the training years, such a number is split over the present countries in
+  [former_states.py](../deep_migration/data/former_states.py):
+  - Each country gets its usual share. This compares how many migrants the destination reports for each of them, on
+    average over the three training years nearest in time that have a number above zero for that country. These can be
+    later years. A country that the destination never reports gets nothing.
+  - The share of a country that the destination does report in that year is left out, because the number may contain it.
+    So reported numbers never change. A 0 next to the number of a former state counts as not reported.
+  - All shares together are at most what the destination's total of all origins leaves open, so that nobody counts twice.
+  - From here on, a split flow counts as a reported one. After the training years nothing is split, so models are tuned
+    and scored on numbers that the destinations reported themselves.
+- **Rows that are not used:** other codes in the CSV that are not present countries, and people who move within their
+  own country. In the OECD file these codes are totals, regions and stateless people. `build-dataset` prints them.
 - **Scaling:** a model gets its inputs already scaled, by one rule, unless it asks for them in their own units.
   Skewed inputs are first taken as logarithms.
   Then every input gets mean 0 and standard deviation 1. Both are measured over all active corridors in the years the

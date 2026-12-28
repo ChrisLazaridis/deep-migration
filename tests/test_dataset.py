@@ -5,6 +5,7 @@ import pytest
 
 from deep_migration.data import builder
 from deep_migration.data import dataset
+from deep_migration.data import former_states
 from deep_migration.models import rules
 
 
@@ -52,3 +53,25 @@ def test_dataset(flows_csv):
     inputs = data.training_rows(WithCovariates, 2008).select("scaled_previous_flow_1", "distance_km").to_numpy()
     assert inputs.mean(axis=0) == pytest.approx([0, 0])
     assert inputs.std(axis=0) == pytest.approx([1, 1])
+
+
+def test_former_states():
+    """Split Czechoslovakia in the proportions of the nearest years, without counting anyone twice."""
+    rows = [
+        ("CSK_F", "DEU", 2000, 90.0),
+        ("CZE", "DEU", 2001, 10.0),
+        ("SVK", "DEU", 2001, 20.0),
+        # Canada lists 100 people from Czechoslovakia, but 70 of them also as Czechs.
+        ("W", "CAN", 2000, 500.0),
+        ("POL", "CAN", 2000, 400.0),
+        ("CZE", "CAN", 2000, 70.0),
+        ("SVK", "CAN", 2000, 0.0),
+        ("CSK_F", "CAN", 2000, 100.0),
+        ("CZE", "CAN", 2002, 70.0),
+        ("SVK", "CAN", 2002, 70.0),
+        # After the training years nothing is split.
+        ("CSK_F", "DEU", 2006, 90.0),
+    ]
+    table = pl.DataFrame(rows, schema=["origin", "destination", "year", "flow"], orient="row")
+    pieces = former_states.split_former_states(table, ["CAN", "CZE", "DEU", "POL", "SVK"], 1995, 2005)
+    assert sorted(pieces.rows()) == [("CZE", "DEU", 2000, 30.0), ("SVK", "CAN", 2000, 30.0), ("SVK", "DEU", 2000, 60.0)]
