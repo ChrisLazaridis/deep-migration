@@ -70,8 +70,12 @@ for a covariate by the name below. A dataset can have years from 1961 to 2026.
 | `shares_border` | 0 or 1 | CEPII Gravity 2022, without six pairs that do not touch on land; Kosovo by hand |
 | `common_official_language`, `common_spoken_language` | 0 or 1 | CEPII Gravity 2022; 13 small countries and territories use a related country, such as France for Monaco |
 | `colonial_tie` | 0 or 1, one ever ruled the other | CEPII GeoDist, then CEPII Gravity 2022 |
-| `visa_needed` | 0 or 1, by year | DEMIG VISA, Passport Index from 2017 |
+| `visa_needed` | 0 or 1, by year | DEMIG VISA for 1990–2013, Passport Index for 2017–2026. 2014–2016 take the value of 2013 |
 | `migrant_stock` | persons born in the origin who live in the destination, by year | OECD |
+
+**Visa:** needed means a visa, an e-visa or an electronic authorisation before the trip, or no admission at all. Not
+needed means visa-free or a visa on arrival. In 2017 the source does not show electronic authorisations, so those
+count as visa-free that year.
 
 The hand-made choices are listed at the top of [pairs.py](../deep_migration/data/gravity/pairs.py). Twelve small
 territories have no known distance. A missing distance, border, language or tie becomes the median over all corridors. A migrant stock that was never

@@ -8,7 +8,7 @@ import logging
 
 import polars as pl
 
-from deep_migration.data.gravity import conflict, economy, pairs, religion, store
+from deep_migration.data.gravity import conflict, economy, pairs, religion, store, visa
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +22,7 @@ def build_country_years():
 BUILDERS = {
     "country_year": build_country_years,
     "pairs": pairs.build,
+    "visa_needed": visa.build,
 }
 
 
