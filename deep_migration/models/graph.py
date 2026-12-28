@@ -557,7 +557,6 @@ class MinakawaMlpPaper(MlpGraphBaseline):
 class MinakawaMlpRich(MlpGraphBaseline):
     """Graph encoder with a neural decoder, fed many standardised covariates."""
 
-    needs_reported_previous = True
     pair_features = (
         "distance_km",
         "shares_border",

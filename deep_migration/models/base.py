@@ -54,10 +54,9 @@ class MigrationModel(abc.ABC):
         history_years: How many past flows each row carries.
         pair_features: Names of the covariates that describe a corridor.
         country_features: Names of the covariates that describe a country.
-        include_unreported: If true, training rows without a usable flow are included too, with an
-            empty `flow`. Graph models need them to build complete graphs.
-        needs_reported_previous: If true, a training flow is used only when the flow of the year
-            before was reported as well.
+        include_unreported: Training rows are those whose flow was reported in that year and in the
+            year before. If this is true, the other rows are included too, with an empty `flow`.
+            Graph models need them to build complete graphs.
         uses_seed: False if the seed changes nothing, so that the model is trained only once.
         device: Where to compute, such as "cpu" or "cuda:0". Set before `fit` is called.
     """
@@ -67,7 +66,6 @@ class MigrationModel(abc.ABC):
     pair_features = ()
     country_features = ()
     include_unreported = False
-    needs_reported_previous = False
     uses_seed = True
     device = "cpu"
 

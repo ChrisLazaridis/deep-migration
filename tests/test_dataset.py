@@ -28,10 +28,16 @@ def test_dataset(flows_csv):
     assert data.split == split
     assert "W" not in data.countries
 
-    # The training rows end before the forecast year and leave out the blank flow.
+    # The training rows end before the forecast year. They need a flow in that year and the one before.
     train = data.training_rows(WithCovariates, 2008)
     assert train["year"].max() == 2007
-    assert 2004 not in corridor(train, "ALB", "CAN")["year"]
+    assert not {2004, 2005} & set(corridor(train, "ALB", "CAN")["year"])
+
+    # In place of the blank flow of 2004, a model sees the one of 2003.
+    albania = data.forecast_rows(WithCovariates, 2005)
+    assert corridor(albania, "ALB", "CAN")["previous_flow_1"].item() == (
+        corridor(data.flows, "ALB", "CAN").filter(year=2003)["flow"].item()
+    )
 
     # Afghanistan to Canada had no flow above zero before 2009.
     assert corridor(data.forecast_rows(WithCovariates, 2009), "AFG", "CAN").is_empty()

@@ -20,7 +20,6 @@ class GravityModel(base.MigrationModel):
     """
 
     uses_seed = False
-    needs_reported_previous = True
     pair_features = ("distance_km", "migrant_stock", "shares_border", "common_official_language")
     country_features = ("population", "gdp_per_capita", "unemployment")
 

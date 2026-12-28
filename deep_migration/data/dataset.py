@@ -83,14 +83,15 @@ class Dataset:
     def _build_panel(self):
         """Return one row per active corridor and year, sorted by corridor and year.
 
-        `known_flow` is the flow as models see it in later years.
+        `known_flow` is the flow as models see it in later years: the last reported one, or 0 if
+        none was ever reported.
         """
         years = self.flows.select(pl.col("year").unique().sort())
         panel = self.mask.join(years, how="cross").join(self.flows, on=[*CORRIDOR, "year"], how="left")
         panel = panel.sort(*CORRIDOR, "year")
         previous_reported = pl.col("flow").shift(1).is_not_null().over(CORRIDOR)
         return panel.with_columns(
-            pl.col("flow").fill_null(0).alias("known_flow"),
+            pl.col("flow").forward_fill().over(CORRIDOR).fill_null(0).alias("known_flow"),
             previous_reported.alias("previous_reported"),
         )
 
@@ -115,11 +116,10 @@ class Dataset:
         first_year = self.split.train[0] + model.history_years
         rows = self._rows_with_history(model.history_years, forecast_year)
         rows = rows.filter(pl.col("year").is_between(first_year, forecast_year - 1))
-        usable = masks.is_reported_twice() if model.needs_reported_previous else pl.col("flow").is_not_null()
         if model.include_unreported:
-            rows = rows.with_columns(pl.when(usable).then("flow").alias("flow"))
+            rows = rows.with_columns(pl.when(masks.is_reported_twice()).then("flow").alias("flow"))
         else:
-            rows = rows.filter(usable)
+            rows = rows.filter(masks.is_reported_twice())
         return self._finish(rows, model, ["flow"])
 
     def forecast_rows(self, model, year):
