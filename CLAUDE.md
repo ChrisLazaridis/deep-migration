@@ -43,7 +43,8 @@ forecasting. These rules apply to all new code. The old code is never a model fo
 - Every model in the package that has settings is tuned, also the gravity model. Models defined by users are not.
 - The models in the package are methods in their own right. Do not call them baselines.
 - Former states are split over present countries, in the training years only and in the proportions that the
-  destination itself reports. The rules are in docs/data.md.
+  destination itself reports. This is a choice per dataset, never per model, because it changes the flows that all
+  models learn from. The estimates are saved with the dataset. The rules are in docs/data.md.
 - The project's own neural networks (Towers A/B/C, Fusion) are gone. torch-geometric stays.
 - Everything runs on GPU when one is available, without code changes.
 - Use the newest library versions. The one exception is PyTorch: it stays at 2.14.1 with CUDA 12.6, because newer

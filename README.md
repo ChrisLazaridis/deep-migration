@@ -25,6 +25,9 @@ uv run deep-migration build-dataset flows.csv --name oecd \
     --train 1995-2015 --validation 2016-2018 --evaluation 2019-2023
 ```
 
+Migrants filed under a former state, such as Yugoslavia, are split over the present countries. Add
+`--no-split-former-states` to leave them out instead. See the rules in [docs/data.md](docs/data.md).
+
 **2. Tune the models.** This finds the settings of the models that have any, on the validation years. Leave out `--model`
 to tune all of them.
 If the search is interrupted, run the command again and it continues. To start over, delete the model's folder in

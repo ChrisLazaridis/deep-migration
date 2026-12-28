@@ -29,9 +29,13 @@ NEAREST_YEARS = 3
 CELL = ["destination", "year"]
 
 
-def is_former_state(code):
-    """Return whether a code is one of the former states. The OECD writes them with an ending, as in YUG_F."""
-    return code.removesuffix("_F") in SUCCESSORS
+# The code of the origin without the ending that the OECD gives to former states, as in YUG_F.
+CODE = pl.col("origin").str.strip_suffix("_F")
+
+
+def is_former_state():
+    """Return the condition that the origin of a row is a former state."""
+    return CODE.is_in(list(SUCCESSORS))
 
 
 def split_former_states(table, countries, first_year, last_year):
@@ -47,15 +51,15 @@ def split_former_states(table, countries, first_year, last_year):
         last_year: Last training year of the split.
 
     Returns:
-        A table with the same columns and one row per country, destination and year that gets
-        migrants. In `table` their flow is missing or 0. Numbers for which the destination never
-        reports any present country are not split.
+        A table with one row per country, destination and year that gets migrants: the former `state`,
+        `origin`, `destination`, `year`, the usual `share` of the country in that state, and the
+        estimated `flow`. In `table` these flows are missing or 0. Numbers for which the destination
+        never reports any present country are not split.
     """
     table = table.filter(pl.col("year").is_between(first_year, last_year), pl.col("flow") > 0)
     reported = table.filter(pl.col("origin").is_in(countries))
-    state = pl.col("origin").str.strip_suffix("_F")
-    numbers = table.filter(state.is_in(list(SUCCESSORS)))
-    numbers = numbers.select(*CELL, state=state.cast(pl.Enum(list(SUCCESSORS))), migrants="flow")
+    numbers = table.filter(is_former_state())
+    numbers = numbers.select(*CELL, state=CODE.cast(pl.Enum(list(SUCCESSORS))), migrants="flow")
 
     # 1. Find the usual flow of the present countries of each number
     successors = pl.DataFrame({"state": list(SUCCESSORS), "origin": list(SUCCESSORS.values())}).explode("origin")
@@ -68,8 +72,8 @@ def split_former_states(table, countries, first_year, last_year):
     shares = shares.sort(*CELL, "state", "origin")  # sums in a fixed order give the same digits on every run
 
     # 2. Give every country its share, except those that are reported in that year
-    share = pl.col("usual_flow") / pl.col("usual_flow").sum().over(*CELL, "state")
-    pieces = shares.with_columns(flow=pl.col("migrants") * share)
+    shares = shares.with_columns(share=pl.col("usual_flow") / pl.col("usual_flow").sum().over(*CELL, "state"))
+    pieces = shares.with_columns(flow=pl.col("migrants") * pl.col("share"))
     pieces = pieces.join(reported, on=["origin", *CELL], how="anti", maintain_order="left")
     pieces = pieces.unique(["origin", *CELL], keep="first", maintain_order=True)
 
@@ -77,7 +81,7 @@ def split_former_states(table, countries, first_year, last_year):
     pieces = pieces.join(_open_migrants(table, reported), on=CELL, how="left", maintain_order="left")
     fitting = (pl.col("open") / pl.col("flow").sum().over(CELL)).clip(0, 1).fill_null(1)
     pieces = pieces.with_columns(pl.col("flow") * fitting)
-    return pieces.filter(pl.col("flow") > 0).select("origin", *CELL, "flow")
+    return pieces.filter(pl.col("flow") > 0).select("state", "origin", *CELL, "share", "flow")
 
 
 def _open_migrants(table, reported):

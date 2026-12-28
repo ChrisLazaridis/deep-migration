@@ -22,13 +22,16 @@ OECD_TOTALS = {"MEASURE": "B11", "SEX": "_T", "BIRTH_PLACE": "_Z", "EDUCATION_LE
 logger = logging.getLogger(__name__)
 
 
-def build_dataset(csv_path, name, split):
+def build_dataset(csv_path, name, split, split_former_states=True):
     """Read a CSV, check it, and save it as a dataset.
 
     Args:
         csv_path: CSV with the columns origin, destination, year and inflow, or an OECD file.
         name: Name of the new dataset.
         split: The `YearSplit` of the dataset.
+        split_former_states: Whether to split the migrants of former states over present countries.
+            The estimates are then also saved on their own, as `former_states.parquet`. If this is
+            false, these migrants are left out.
 
     Returns:
         The new `Dataset`.
@@ -36,26 +39,29 @@ def build_dataset(csv_path, name, split):
     folder = registry.dataset_folder(name)
     if folder.exists():
         raise FileExistsError(f"The dataset '{name}' already exists in {folder}. Choose another name or delete it.")
-    flows = read_flows(csv_path, split.train)
+    table = read_table(csv_path)
+    if split_former_states:
+        estimates = former_states.split_former_states(table, store.country_codes(), *split.train)
+        logger.info("Split %d migrants of former states over present countries.", estimates["flow"].sum())
+        table = table.filter(~former_states.is_former_state()).join(estimates, on=CORRIDOR_YEAR, how="anti")
+        table = pl.concat([table, estimates.select(table.columns)])
+    flows = _keep_corridors(table)
     _check_flows(flows, split)
     new = dataset.Dataset(name, split, flows, masks.active_corridors(flows, *split.train))
     new.save()
+    if split_former_states:
+        estimates.write_parquet(folder / "former_states.parquet")
     return new
 
 
-def read_flows(csv_path, train_years):
-    """Read a CSV with yearly flows.
-
-    Former states are split over present countries in the training years. Other rows whose origin or
-    destination is not a country, such as world totals, are dropped, and so are people who stay in
-    their country.
+def read_table(csv_path):
+    """Read a CSV with yearly flows, with all codes it has.
 
     Args:
         csv_path: CSV with the columns origin, destination, year and inflow, or an OECD file.
-        train_years: First and last training year.
 
     Returns:
-        A table with `origin`, `destination`, `year` and `flow`, sorted. A blank inflow stays empty.
+        A table with `origin`, `destination`, `year` and `flow`. A blank inflow stays empty.
     """
     raw = pl.read_csv(csv_path, infer_schema=False)
     for column, total in OECD_TOTALS.items():
@@ -77,15 +83,19 @@ def read_flows(csv_path, train_years):
     twice = table.filter(pl.struct(CORRIDOR_YEAR).is_duplicated())
     if len(twice):
         raise ValueError(f"Some corridors have two different flows in one year, for example: {twice.row(0)}.")
+    return table
+
+
+def _keep_corridors(table):
+    """Return the flows between two different present countries, sorted.
+
+    The other rows are dropped: codes that are not countries, such as world totals, and people who
+    stay in their country.
+    """
     countries = store.country_codes()
-    codes = set(table["origin"]) | set(table["destination"])
-    unknown = sorted(code for code in codes - set(countries) if not former_states.is_former_state(code))
+    unknown = sorted((set(table["origin"]) | set(table["destination"])) - set(countries))
     if unknown:
         logger.info("Left out the rows with codes that are not ISO3 countries: %s.", ", ".join(unknown))
-
-    pieces = former_states.split_former_states(table, countries, *train_years)
-    logger.info("Split %d migrants of former states over present countries.", pieces["flow"].sum())
-    table = pl.concat([table.join(pieces, on=CORRIDOR_YEAR, how="anti"), pieces.select(table.columns)])
     is_corridor = (
         pl.col("origin").is_in(countries)
         & pl.col("destination").is_in(countries)

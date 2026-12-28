@@ -17,7 +17,8 @@
   last reported one, or 0 if there was none.
 - **Former states:** some destinations report migrants from Yugoslavia, Serbia and Montenegro, the Soviet Union or
   Czechoslovakia. In the training years, such a number is split over the present countries in
-  [former_states.py](../deep_migration/data/former_states.py):
+  [former_states.py](../deep_migration/data/former_states.py). This is a choice per dataset: with
+  `--no-split-former-states`, `build-dataset` leaves these migrants out. The rules of the split:
   - Each country gets its usual share. This compares how many migrants the destination reports for each of them, on
     average over the three training years nearest in time that have a number above zero for that country. These can be
     later years. A country that the destination never reports gets nothing.
@@ -26,6 +27,8 @@
   - All shares together are at most what the destination's total of all origins leaves open, so that nobody counts twice.
   - From here on, a split flow counts as a reported one. After the training years nothing is split, so models are tuned
     and scored on numbers that the destinations reported themselves.
+  - All estimates are saved with the dataset in `former_states.parquet`: the former state, the country, the destination,
+    the year, the usual share and the estimated flow. A dataset without that file has no estimates.
 - **Rows that are not used:** other codes in the CSV that are not present countries, and people who move within their
   own country. In the OECD file these codes are totals, regions and stateless people. `build-dataset` prints them.
 - **Scaling:** a model gets its inputs already scaled, by one rule, unless it asks for them in their own units.

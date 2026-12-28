@@ -74,4 +74,20 @@ def test_former_states():
     ]
     table = pl.DataFrame(rows, schema=["origin", "destination", "year", "flow"], orient="row")
     pieces = former_states.split_former_states(table, ["CAN", "CZE", "DEU", "POL", "SVK"], 1995, 2005)
-    assert sorted(pieces.rows()) == [("CZE", "DEU", 2000, 30.0), ("SVK", "CAN", 2000, 30.0), ("SVK", "DEU", 2000, 60.0)]
+    assert sorted(pieces.select(table.columns).rows()) == [("CZE", "DEU", 2000, 30.0), ("SVK", "CAN", 2000, 30.0), ("SVK", "DEU", 2000, 60.0)]
+
+
+def test_former_states_are_optional(flows_csv):
+    """Build one dataset with the split of former states and one without them."""
+    with flows_csv.open("a") as file:
+        file.write("CSK_F,DEU,2000,90\nCZE,DEU,2001,30\n")
+    split = dataset.YearSplit((1995, 2005), (2006, 2007), (2008, 2010))
+    with_split = builder.build_dataset(flows_csv, "with", split)
+    without = builder.build_dataset(flows_csv, "without", split, split_former_states=False)
+    assert corridor(with_split.flows, "CZE", "DEU").rows() == [("CZE", "DEU", 2000, 90.0), ("CZE", "DEU", 2001, 30.0)]
+    assert corridor(without.flows, "CZE", "DEU").rows() == [("CZE", "DEU", 2001, 30.0)]
+
+    # The estimates are saved with the dataset that has them.
+    estimates = pl.read_parquet("datasets/with/former_states.parquet")
+    assert estimates.rows() == [("CSK", "CZE", "DEU", 2000, 1.0, 90.0)]
+    assert not (flows_csv.parent / "datasets/without/former_states.parquet").exists()

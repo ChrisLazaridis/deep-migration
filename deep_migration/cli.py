@@ -84,13 +84,16 @@ def build_dataset(
     train: typing.Annotated[str, typer.Option(help="Training years, such as 1995-2015.")],
     validation: typing.Annotated[str, typer.Option(help="Years used for tuning, such as 2016-2018.")],
     evaluation: typing.Annotated[str, typer.Option(help="Years used for the comparison, such as 2019-2023.")],
+    split_former_states: typing.Annotated[
+        bool, typer.Option(help="Split migrants of former states over present countries, or leave them out.")
+    ] = True,
 ):
     """Turn a CSV with yearly flows into a dataset.
 
     The CSV has the columns origin, destination, year and inflow, or it is an OECD export.
     """
     split = dataset.YearSplit(parse_years(train), parse_years(validation), parse_years(evaluation))
-    new = builder.build_dataset(csv_path, name, split)
+    new = builder.build_dataset(csv_path, name, split, split_former_states)
     typer.echo(f"Saved '{name}' in {registry.dataset_folder(name)}.")
     typer.echo(f"{len(new.countries)} countries, {len(new.flows)} rows, {len(new.mask)} active corridors.")
     without_covariates = builder.countries_without_covariates(new.countries)
