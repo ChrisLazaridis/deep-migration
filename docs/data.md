@@ -8,10 +8,10 @@
   all years up to Y-1. A model that uses the last 5 years of flows starts 5 years after the first training year.
 - **Split:** training, validation and evaluation are periods of years. Tuning uses the validation years, the
   comparison uses the evaluation years.
-- **Active corridors:** a corridor counts once a flow above zero was reported in an earlier year.
-- **Training and scored rows:** active corridors whose flow was reported in that year and in the year before. In the evaluation
-  years the corridor must have been active before the first of them, and seven destinations are left out: Colombia,
-  Costa Rica, Estonia, Israel, Latvia, Lithuania and Slovenia.
+- **Active corridors (the mask):** corridors with at least one reported flow above zero in the training years. Only
+  these are used, in tuning, training and evaluation alike. The mask is saved with the dataset and never looks at
+  validation or evaluation years. A corridor that starts later is not forecast.
+- **Training and scored rows:** active corridors whose flow was reported in that year and in the year before.
 - **Unreported flows** are missing, not zero. Where a model needs a past flow that was not reported, it gets the
   last reported one, or 0 if there was none.
 - **Rows that are not used:** totals and regions in the CSV, and people who move within their own country.

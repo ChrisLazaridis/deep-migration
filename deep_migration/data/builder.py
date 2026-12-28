@@ -5,8 +5,7 @@ import logging
 import polars as pl
 
 from deep_migration import registry
-from deep_migration.data import dataset
-from deep_migration.data import masks
+from deep_migration.data import dataset, masks
 from deep_migration.data.gravity import store
 
 COLUMNS = ["origin", "destination", "year", "inflow"]
@@ -38,7 +37,7 @@ def build_dataset(csv_path, name, split):
         raise FileExistsError(f"The dataset '{name}' already exists in {folder}. Choose another name or delete it.")
     flows = read_flows(csv_path)
     _check_flows(flows, split)
-    new = dataset.Dataset(name, split, flows, masks.first_active_years(flows))
+    new = dataset.Dataset(name, split, flows, masks.active_corridors(flows, *split.train))
     new.save()
     return new
 

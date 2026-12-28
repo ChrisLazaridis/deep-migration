@@ -2,32 +2,23 @@
 
 import polars as pl
 
-# Destinations that are forecast but not scored.
-NOT_SCORED = ("COL", "CRI", "EST", "ISR", "LTU", "LVA", "SVN")
 
+def active_corridors(flows, first_year, last_year):
+    """Return the corridors with at least one reported flow above zero in the training years.
 
-def first_active_years(flows):
-    """Return the first year with a reported flow above zero for every corridor.
-
-    Corridors that never had one are left out.
+    Only these corridors are used in tuning, training and evaluation.
 
     Args:
         flows: Table with `origin`, `destination`, `year` and `flow`.
+        first_year: First training year of the split.
+        last_year: Last training year of the split.
 
     Returns:
-        A table with `origin`, `destination` and `first_active_year`.
+        A sorted table with `origin` and `destination`.
     """
-    return (
-        flows.filter(pl.col("flow") > 0)
-        .group_by("origin", "destination")
-        .agg(pl.col("year").min().alias("first_active_year"))
-        .sort("origin", "destination")
-    )
-
-
-def is_active(forecast_year):
-    """Return the condition that a corridor was active before the forecast year."""
-    return pl.col("first_active_year") < forecast_year
+    in_training_years = pl.col("year").is_between(first_year, last_year)
+    active = flows.filter(in_training_years, pl.col("flow") > 0)
+    return active.select("origin", "destination").unique().sort("origin", "destination")
 
 
 def is_reported_twice():

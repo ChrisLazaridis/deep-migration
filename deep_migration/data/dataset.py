@@ -6,8 +6,7 @@ import json
 import polars as pl
 
 from deep_migration import registry
-from deep_migration.data import features
-from deep_migration.data import masks
+from deep_migration.data import features, masks
 
 CORRIDOR = ["origin", "destination"]
 
@@ -47,7 +46,7 @@ class Dataset:
         split: The `YearSplit`.
         flows: Table with `origin`, `destination`, `year` and `flow`. An empty flow was listed in the
             source without a number.
-        mask: Table with `origin`, `destination` and `first_active_year`, for active corridors only.
+        mask: Table with the `origin` and `destination` of the active corridors.
         countries: All countries that occur as an origin or a destination.
     """
 
@@ -95,13 +94,13 @@ class Dataset:
             previous_reported.alias("previous_reported"),
         )
 
-    def _rows_with_history(self, history_years, forecast_year):
-        """Return the panel of the corridors active before a year, with their past flows."""
+    def _rows_with_history(self, history_years):
+        """Return the panel with the past flows of every row."""
         lags = [
             pl.col("known_flow").shift(lag).over(CORRIDOR).alias(f"previous_flow_{lag}")
             for lag in range(1, history_years + 1)
         ]
-        return self._panel.with_columns(lags).filter(masks.is_active(forecast_year))
+        return self._panel.with_columns(lags)
 
     def training_rows(self, model, forecast_year):
         """Return what a model may learn from before it forecasts a year.
@@ -114,7 +113,7 @@ class Dataset:
             The table described in `MigrationModel`, sorted by year, origin and destination.
         """
         first_year = self.split.train[0] + model.history_years
-        rows = self._rows_with_history(model.history_years, forecast_year)
+        rows = self._rows_with_history(model.history_years)
         rows = rows.filter(pl.col("year").is_between(first_year, forecast_year - 1))
         if model.include_unreported:
             rows = rows.with_columns(pl.when(masks.is_reported_twice()).then("flow").alias("flow"))
@@ -124,7 +123,7 @@ class Dataset:
 
     def forecast_rows(self, model, year):
         """Return the rows of all active corridors in one year, without the flow to forecast."""
-        rows = self._rows_with_history(model.history_years, year).filter(pl.col("year") == year)
+        rows = self._rows_with_history(model.history_years).filter(pl.col("year") == year)
         return self._finish(rows, model, [])
 
     def _finish(self, rows, model, extra_columns):
@@ -140,9 +139,6 @@ class Dataset:
             A table with `origin`, `destination`, `year`, `flow` and `previous_flow`, sorted by
             origin and destination.
         """
-        rows = self._rows_with_history(1, year).filter(pl.col("year") == year, masks.is_reported_twice())
-        if year in self.split.evaluation_years:
-            active_before = masks.is_active(self.split.evaluation[0])
-            rows = rows.filter(active_before, ~pl.col("destination").is_in(masks.NOT_SCORED))
+        rows = self._rows_with_history(1).filter(pl.col("year") == year, masks.is_reported_twice())
         rows = rows.rename({"previous_flow_1": "previous_flow"})
         return rows.select(*CORRIDOR, "year", "flow", "previous_flow").sort(*CORRIDOR)

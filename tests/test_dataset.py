@@ -39,8 +39,8 @@ def test_dataset(flows_csv):
         corridor(data.flows, "ALB", "CAN").filter(year=2003)["flow"].item()
     )
 
-    # Afghanistan to Canada had no flow above zero before 2009.
-    assert corridor(data.forecast_rows(WithCovariates, 2009), "AFG", "CAN").is_empty()
+    # Afghanistan to Canada had no flow above zero in the training years.
+    assert corridor(data.forecast_rows(WithCovariates, 2010), "AFG", "CAN").is_empty()
 
     # The past flow and the covariates are those of the year before.
     row = corridor(data.forecast_rows(WithCovariates, 2008), "IND", "DEU").row(0, named=True)
