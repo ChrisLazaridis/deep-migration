@@ -129,7 +129,7 @@ class Dataset:
         """Return the active corridors with scaled inputs, for the years a model trains on and the forecast year."""
         first_year = self.split.train[0] + model.history_years
         if first_year >= forecast_year:
-            raise ValueError(f"'{model.name}' has no year to train on before {forecast_year}. Use a longer training period.")
+            raise ValueError(f"The training period is too short: '{model.name}' has no year to train on.")
         rows = self._with_history(model.history_years)
         rows = rows.filter(pl.col("year").is_between(first_year, forecast_year)).sort("year", *CORRIDOR)
         rows = features.add_covariates(rows, model.pair_features, model.country_features)
