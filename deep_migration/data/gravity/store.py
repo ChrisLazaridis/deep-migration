@@ -60,9 +60,9 @@ def country_features(names):
     )
 
 
-def fixed_pair_features(names):
-    """Return `origin`, `destination` and the named covariates that never change."""
-    return _read("pairs").select("origin", "destination", *names)
+def fixed_pair_feature(name):
+    """Return `origin`, `destination` and one covariate that never changes."""
+    return _read("pairs").select("origin", "destination", name)
 
 
 def yearly_pair_feature(name):

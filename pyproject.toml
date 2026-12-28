@@ -27,6 +27,9 @@ deep-migration = "deep_migration.cli:app"
 
 [dependency-groups]
 dev = ["pytest>=8"]
+gravity = [
+    "fastexcel>=0.12",
+]
 
 [build-system]
 requires = ["hatchling"]

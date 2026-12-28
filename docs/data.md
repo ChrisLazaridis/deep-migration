@@ -40,22 +40,29 @@ standardises its inputs on the training rows.
 
 ## Covariates
 
-The tables are in `deep_migration/data/gravity/tables/`. A model asks for a
-covariate by the name below. The tables cover 1990 to 2024, so a dataset can have years from 1990 to 2025.
+The tables are in `deep_migration/data/gravity/tables/`, with the source of every value next to it. A model asks
+for a covariate by the name below. A dataset can have years from 1961 to 2026.
 
-| Country covariate | Unit | Source |
-|---|---|---|
-| `population`, `population_growth`, `population_density` | persons, %, per km² | World Bank, Penn World Table |
-| `gdp`, `gdp_per_capita`, `gni`, `adjusted_income` | US$ | World Bank, Penn World Table |
-| `gdp_growth`, `inflation`, `price_level` | %, %, ratio | World Bank |
-| `trade_share`, `remittances_share` | % of GDP | World Bank, Penn World Table |
-| `foreign_investment` | US$ | World Bank |
-| `unemployment`, `labour_force`, `women_in_labour_force` | %, persons, % | World Bank |
-| `urban_share`, `secondary_enrolment` | % | World Bank |
-| `life_expectancy`, `under5_mortality` | years, per 1,000 births | World Bank |
-| `health_spending`, `hospital_beds`, `tuberculosis` | % of GDP, per 1,000, per 100,000 | World Bank |
-| `conflict_deaths` | deaths in the year | UCDP Organized Violence |
-| `share_christian`, `share_jewish`, `share_muslim`, `share_hindu`, `share_buddhist`, `share_not_religious` | share of the population | World Religion Project |
+| Country covariate | Unit | Years | Source, then fallback |
+|---|---|---|---|
+| `population` | persons | 1960–2025 | World Bank, then UN World Population Prospects |
+| `population_growth`, `population_density` | %, per km² | 1960–2025 | World Bank, then UN World Population Prospects |
+| `life_expectancy`, `under5_mortality` | years, per 1,000 births | 1960–2025 | World Bank, then UN World Population Prospects |
+| `gdp`, `gdp_per_capita` | constant 2015 US$ | 1960–2025 | World Bank, then Penn World Table |
+| `gdp_growth`, `inflation` | % | 1960–2025 | World Bank |
+| `trade_share`, `foreign_investment`, `remittances_share` | % of GDP | 1960/1970–2025 | World Bank |
+| `unemployment`, `labour_force`, `women_in_labour_force` | %, persons, % | 1990/1991–2025 | World Bank |
+| `urban_share`, `secondary_enrolment` | % | 1960/1970–2025 | World Bank |
+| `conflict_deaths` | deaths in the year | 1989–2025 | UCDP Organized Violence |
+| `share_christian`, `share_jewish`, `share_muslim`, `share_hindu`, `share_buddhist`, `share_not_religious` | share of these six groups together | every 5 years, 1960–2010 | World Religion Project |
+
+- **Fallbacks** are scaled to meet the World Bank series in the nearest year that both have, so a change of source
+  makes no jump. Growth rates are not scaled.
+- **Gaps** take the last known earlier value. If a country has none, it gets the median of all countries of the
+  dataset in that year. A later value is never used.
+- **Revised figures:** these are the figures published in December 2026, not the ones known in the year itself.
+- **Former states:** Serbia continues Yugoslavia, Russia the Soviet Union, and East and West Germany count as
+  Germany. Czechoslovakia is left out.
 
 | Corridor covariate | Unit | Source |
 |---|---|---|
@@ -65,4 +72,12 @@ covariate by the name below. The tables cover 1990 to 2024, so a dataset can hav
 | `visa_needed` | 0 or 1, by year | DEMIG VISA, Passport Index from 2017 |
 | `migrant_stock` | persons born in the origin who live in the destination, by year | OECD |
 
-A missing country value becomes the median of all countries in the dataset in that year.
+A missing distance, border, language or tie becomes the median over all corridors. A migrant stock that was never
+reported is 0, and an unknown visa rule is the most common one of that year.
+
+## Rebuild the tables
+
+`python -m deep_migration.data.gravity.build` rebuilds them from the raw files in `Data/gravity/`. It downloads most
+files itself. The others have to be put there by hand, and
+[sources.py](../deep_migration/data/gravity/sources.py) says where to find them. Install the extra packages with
+`uv sync --extra cpu --group gravity`.

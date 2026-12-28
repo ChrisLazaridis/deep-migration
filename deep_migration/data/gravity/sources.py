@@ -1,0 +1,119 @@
+"""Where the raw files behind the covariate tables come from.
+
+They are only needed to rebuild the tables. `raw_file` downloads what a program may download. The
+others have to be fetched in a browser and put into the folder by hand.
+"""
+
+import dataclasses
+import logging
+import pathlib
+import shutil
+import urllib.request
+
+RAW_FOLDER = pathlib.Path("Data/gravity")
+
+logger = logging.getLogger(__name__)
+
+
+@dataclasses.dataclass(frozen=True)
+class Source:
+    """One raw file, or one folder of files.
+
+    Attributes:
+        file: Its name in the raw folder.
+        page: Web page of the data.
+        url: Address for the download, or None if it has to be fetched by hand.
+    """
+
+    file: str
+    page: str
+    url: str | None = None
+
+
+SOURCES = {
+    "world_bank": Source(
+        file="WDI_CSV.zip",
+        page="https://datatopics.worldbank.org/world-development-indicators/",
+        url="https://databank.worldbank.org/data/download/WDI_CSV.zip",
+    ),
+    "world_bank_capitals": Source(
+        file="all.json",
+        page="https://datahelpdesk.worldbank.org/knowledgebase/articles/898590-country-api-queries",
+        url="https://api.worldbank.org/v2/country/all?format=json&per_page=400",
+    ),
+    "un_population": Source(
+        file="WPP2024_Demographic_Indicators_Medium.csv.gz",
+        page="https://population.un.org/wpp/",
+        url="https://population.un.org/wpp/assets/Excel%20Files/1_Indicator%20%28Standard%29/CSV_FILES/"
+        "WPP2024_Demographic_Indicators_Medium.csv.gz",
+    ),
+    "penn_world_table": Source(
+        file="pwt110.xlsx",
+        page="https://www.rug.nl/ggdc/productivity/pwt/",
+        url="https://dataverse.nl/api/access/datafile/554105",
+    ),
+    "cepii_gravity": Source(
+        file="Gravity_csv_V202211.zip",
+        page="https://www.cepii.fr/CEPII/en/bdd_modele/bdd_modele_item.asp?id=8",
+        url="https://www.cepii.fr/DATA_DOWNLOAD/gravity/data/Gravity_csv_V202211.zip",
+    ),
+    "cepii_geodist": Source(
+        file="dist_cepii.zip",
+        page="https://www.cepii.fr/CEPII/en/bdd_modele/bdd_modele_item.asp?id=6",
+        url="https://www.cepii.fr/distance/dist_cepii.zip",
+    ),
+    "world_religion_project": Source(
+        file="WRP_national.csv",
+        page="https://correlatesofwar.org/data-sets/world-religion-data/",
+        url="https://correlatesofwar.org/wp-content/uploads/WRP_national.csv",
+    ),
+    "ucdp": Source(
+        file="organizedviolencecy-261-csv.zip",
+        page="https://ucdp.uu.se/downloads/",
+        url="https://ucdp.uu.se/downloads/organizedviolencecy/organizedviolencecy-261-csv.zip",
+    ),
+    "demig_visa": Source(
+        file="DEMIG_VISA_data.xlsx",
+        page="https://www.migrationinstitute.net/demig",
+    ),
+    "passport_index": Source(
+        file="passport_index",
+        page="https://github.com/ilyankou/passport-index-dataset",
+    ),
+    "passport_index_latest": Source(
+        file="passport-index-tidy-iso3.csv",
+        page="https://github.com/imorte/passport-index-data",
+        url="https://raw.githubusercontent.com/imorte/passport-index-data/master/passport-index-tidy-iso3.csv",
+    ),
+    "oecd_stock": Source(
+        file="OECD_Stocks.csv",
+        page="https://data-explorer.oecd.org/",
+    ),
+    "un_stock": Source(
+        file="undesa_pd_2024_ims_stock_by_sex_destination_and_origin.xlsx",
+        page="https://www.un.org/development/desa/pd/content/international-migrant-stock",
+    ),
+}
+
+
+def raw_file(name):
+    """Return the path of a raw file and download it first if it is missing.
+
+    Args:
+        name: One of the names in `SOURCES`.
+
+    Raises:
+        FileNotFoundError: If the file is missing and has to be fetched by hand.
+    """
+    source = SOURCES[name]
+    path = RAW_FOLDER / source.file
+    if path.exists():
+        return path
+    if source.url is None:
+        raise FileNotFoundError(f"Get '{source.file}' from {source.page} and put it into {RAW_FOLDER}.")
+    logger.info("Downloading %s", source.url)
+    RAW_FOLDER.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(f"{path.name}.partial")
+    with urllib.request.urlopen(source.url) as response, partial.open("wb") as target:
+        shutil.copyfileobj(response, target)
+    return partial.rename(path)

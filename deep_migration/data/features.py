@@ -1,6 +1,7 @@
 """Joins the covariates a model asks for to its rows.
 
-A row about year Y always gets the covariates of year Y-1.
+A row about year Y gets the covariates of year Y-1. A gap is filled with the last known earlier value.
+If there is none, it is filled with the median of that year. A later value is never used.
 """
 
 import polars as pl
@@ -12,11 +13,11 @@ def add_covariates(rows, pair_features, country_features, countries):
     """Add the covariates of the year before to every row.
 
     Args:
-        rows: Table with `origin`, `destination` and `year`.
+        rows: Table with `origin`, `destination` and `year`, sorted by year.
         pair_features: Names of corridor covariates.
         country_features: Names of country covariates. Each is added for both sides, as
             `origin_<name>` and `destination_<name>`.
-        countries: All countries of the dataset. Gaps are filled with the median over them.
+        countries: All countries of the dataset. Medians are taken over them.
 
     Returns:
         The rows in their original order, with the new columns.
@@ -26,17 +27,12 @@ def add_covariates(rows, pair_features, country_features, countries):
         raise ValueError(f"Unknown pair features: {', '.join(sorted(unknown))}.")
     if country_features:
         rows = _add_country_features(rows, country_features, countries)
-
-    fixed = [name for name in pair_features if name in store.FIXED_PAIR_FEATURES]
-    if fixed:
-        table = store.fixed_pair_features(fixed)
-        rows = rows.join(table, on=["origin", "destination"], how="left", maintain_order="left")
     for name in pair_features:
-        if name in store.YEARLY_PAIR_FEATURES:
-            table = store.yearly_pair_feature(name).with_columns(pl.col("year") + 1)
-            keys = ["origin", "destination", "year"]
-            rows = rows.join(table, on=keys, how="left", maintain_order="left")
-    return rows.with_columns(pl.col(pair_features).fill_null(0))
+        if name in store.FIXED_PAIR_FEATURES:
+            rows = _add_fixed_pair_feature(rows, name)
+        else:
+            rows = _add_yearly_pair_feature(rows, name)
+    return rows
 
 
 def _add_country_features(rows, names, countries):
@@ -54,13 +50,45 @@ def _add_country_features(rows, names, countries):
 def complete_country_features(names, countries, first_year, last_year):
     """Return country covariates without gaps.
 
-    A missing value becomes the median over the countries of the dataset in the same year.
+    Args:
+        names: Names of country covariates.
+        countries: The countries to return. Medians are taken over them.
+        first_year: First year to return.
+        last_year: Last year to return. Nothing later is read.
 
     Returns:
         A table with one row per country and year, and one column per name.
     """
-    years = pl.DataFrame({"year": range(first_year, last_year + 1)}, schema={"year": pl.Int32})
-    grid = pl.DataFrame({"country": countries}).join(years, how="cross")
-    table = grid.join(store.country_features(names), on=["country", "year"], how="left")
+    known = store.country_features(names).filter(pl.col("year") <= last_year)
+    all_years = pl.DataFrame({"year": range(known["year"].min(), last_year + 1)}, schema={"year": pl.Int32})
+    grid = pl.DataFrame({"country": countries}).join(all_years, how="cross")
+    table = grid.join(known, on=["country", "year"], how="left").sort("country", "year")
+
+    table = table.with_columns(pl.col(names).forward_fill().over("country"))
+    table = table.filter(pl.col("year") >= first_year)
     medians = [pl.col(name).fill_null(pl.col(name).median().over("year")) for name in names]
-    return table.with_columns(medians).sort("year", "country")
+    table = table.with_columns(medians).sort("year", "country")
+
+    empty = [name for name in names if table[name].null_count()]
+    if empty:
+        raise ValueError(f"These covariates do not reach back to {first_year}: {', '.join(empty)}.")
+    return table
+
+
+def _add_fixed_pair_feature(rows, name):
+    """Add a corridor covariate that never changes. A gap becomes the median over all corridors."""
+    table = store.fixed_pair_feature(name)
+    rows = rows.join(table, on=["origin", "destination"], how="left", maintain_order="left")
+    return rows.with_columns(pl.col(name).fill_null(table[name].median()))
+
+
+def _add_yearly_pair_feature(rows, name):
+    """Add the last known value of a corridor covariate, up to the year before.
+
+    Migrant stock is 0 if it was never reported. For other covariates the median over the rows of
+    the same year is used.
+    """
+    table = store.yearly_pair_feature(name).with_columns(pl.col("year") + 1).sort("year")
+    rows = rows.join_asof(table, on="year", by=["origin", "destination"], check_sortedness=False)
+    fill = 0 if name == "migrant_stock" else pl.col(name).median().over("year")
+    return rows.with_columns(pl.col(name).fill_null(fill))
