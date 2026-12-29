@@ -20,13 +20,13 @@ def test_commands(flows_csv, tmp_path, monkeypatch):
     run("build-dataset", str(flows_csv), "--name", "toy", *years)
     for model in ("gravity_model", "surge_classifier"):
         run("tune", "--dataset", "toy", "--model", model)
-    for model in ("persistence", "gravity_model", "surge_classifier"):
+    for model in ("persistence", "radiation_model_directional", "gravity_model", "surge_classifier"):
         run("train", "--dataset", "toy", "--model", model)
     output = run("compare", "--dataset", "toy", "--model", "gravity_model")
 
     assert "random_forest" in output  # listed as not trained
     metrics = pl.read_parquet(tmp_path / "reports" / "toy" / "metrics.parquet")
-    assert set(metrics["model"]) == {"persistence", "gravity_model", "surge_classifier"}
+    assert set(metrics["model"]) == {"persistence", "radiation_model_directional", "gravity_model", "surge_classifier"}
     assert list((tmp_path / "reports" / "toy").glob("*.png"))
 
     monkeypatch.setattr(rich.BoostedTrees, "grid", ({"rounds": 2},))

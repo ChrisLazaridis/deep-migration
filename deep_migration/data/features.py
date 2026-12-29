@@ -7,6 +7,7 @@ a value. A later value is never used.
 
 import polars as pl
 
+from deep_migration.data import surroundings
 from deep_migration.data.gravity import store
 
 
@@ -22,7 +23,8 @@ def add_covariates(rows, pair_features, country_features):
     Returns:
         The rows in their original order, with the new columns.
     """
-    unknown = set(pair_features) - set(store.FIXED_PAIR_FEATURES) - set(store.YEARLY_PAIR_FEATURES)
+    known = {*store.FIXED_PAIR_FEATURES, *store.YEARLY_PAIR_FEATURES, *surroundings.PEOPLE_CLOSER_FEATURES}
+    unknown = set(pair_features) - known
     if unknown:
         raise ValueError(f"Unknown pair features: {', '.join(sorted(unknown))}.")
     if country_features:
@@ -30,6 +32,8 @@ def add_covariates(rows, pair_features, country_features):
     for name in pair_features:
         if name in store.FIXED_PAIR_FEATURES:
             rows = _add_fixed_pair_feature(rows, name)
+        elif name in surroundings.PEOPLE_CLOSER_FEATURES:
+            rows = _add_people_closer(rows, name)
         else:
             rows = _add_yearly_pair_feature(rows, name)
     return rows
@@ -94,3 +98,10 @@ def _add_yearly_pair_feature(rows, name):
         return rows.with_columns(pl.col(name).fill_null(0))
     medians = table.group_by("year").agg(pl.col(name).median().alias("median")).sort("year")
     return rows.join_asof(medians, on="year").with_columns(pl.col(name).fill_null(pl.col("median"))).drop("median")
+
+
+def _add_people_closer(rows, name):
+    """Add the number of people who live closer to the origin than the destination does."""
+    populations = complete_country_features(["population"], rows["year"].min() - 1, rows["year"].max() - 1)
+    table = surroundings.people_closer(name, populations).with_columns(pl.col("year") + 1)
+    return rows.join(table, on=["origin", "destination", "year"], how="left", maintain_order="left")

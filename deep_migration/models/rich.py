@@ -22,6 +22,7 @@ PAIR_FEATURES = (
     "colonial_tie",
     "visa_needed",
     "migrant_stock",
+    "people_closer",
 )
 # The covariates of a country.
 COUNTRY_FEATURES = (

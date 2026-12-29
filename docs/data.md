@@ -52,16 +52,18 @@ All inputs are from the year before the forecast.
 | `destination_scaled_persistence` | Flow of the last year, and the growth of all flows into the destination over the last 2 years |
 | `random_forest`, `surge_classifier` | Flow of the last year |
 | `gravity_model` | Flow of the last year, migrant stock, distance, border, official language; population, GDP per capita and unemployment of both countries. Each training year has its own level, and forecasts use the average level |
+| `radiation_model`, `radiation_model_directional` | Population of all countries, distance, and the flows of the last year, added up per origin over its active corridors. That sum is spread over the destinations. Nothing is learned and nothing is scaled |
 | `poisson_gravity` | The same as `gravity_model`, but it learns the number of migrants itself, not its logarithm |
 | `minakawa_ggae_gravity`, `minakawa_mlp_paper` | GDP of all countries, distance, and the graph of last year's flows. GDP and distance are not scaled: as in the paper, the models take their logarithms |
 | `minakawa_ggae_gravity_scaled`, `minakawa_mlp_paper_scaled` | The same two models, with GDP and distance scaled |
-| `minakawa_mlp_rich` | GDP, distance and the graph as above, but scaled, plus population, GDP per capita, inflation, unemployment, foreign investment, trade, urban share, women in the labour force, under-5 mortality, life expectancy, conflict, religion, climate (six covariates), border, official language, colonial tie, visa, migrant stock and flow of the last year |
+| `minakawa_mlp_rich` | GDP, distance and the graph as above, but scaled, plus population, GDP per capita, inflation, unemployment, foreign investment, trade, urban share, women in the labour force, under-5 mortality, life expectancy, conflict, religion, climate (six covariates), people who live closer, border, official language, colonial tie, visa, migrant stock and flow of the last year |
 | `boosted_trees`, `random_forest_rich`, `ridge_rich` | All covariates of `minakawa_mlp_rich`, and the flows of the last 5 years. They learn the change of log(1 + flow) from the last year |
 
-The first four rows use past flows in migrants. All other models except the two with raw GDP and distance use the scaled
-inputs. These are taken as logarithms first: flows, migrant stock, distance, population and its density, labour force,
-GDP and its growth, GDP per capita, inflation, unemployment, foreign investment, trade, remittances, under-5 mortality,
-conflict deaths and precipitation. Models that learn a flow learn log(1 + flow), except where the table says otherwise.
+The first four rows and the radiation models use past flows in migrants. All other models except the two with raw GDP
+and distance use the scaled inputs. These are taken as logarithms first: flows, migrant stock, distance, population and
+its density, labour force, GDP and its growth, GDP per capita, inflation, unemployment, foreign investment, trade,
+remittances, under-5 mortality, conflict deaths, precipitation and people who live closer. Models that learn a flow
+learn log(1 + flow), except where the table says otherwise.
 
 ## Covariates
 
@@ -109,6 +111,8 @@ for a covariate by the name below. A dataset can have years from 1961 to 2026.
 | `colonial_tie` | 0 or 1, one ever ruled the other | CEPII GeoDist, then CEPII Gravity 2022 |
 | `visa_needed` | 0 or 1, by year | DEMIG VISA for 1990–2013, Passport Index for 2017–2026. 2014–2016 take the value of 2013 |
 | `migrant_stock` | persons born in the origin who live in the destination, by year | OECD; UN International Migrant Stock 2024 for the years before a destination reports to the OECD |
+| `people_closer` | persons who live closer to the origin than the destination does, by year | Computed from `population` and `distance_km` of all countries |
+| `people_closer_same_direction` | the same, but people count less the further they are from the direction of the destination | Computed likewise |
 
 **Visa:** needed means a visa, an e-visa or an electronic authorisation before the trip, or no admission at all. Not
 needed means visa-free or a visa on arrival. Entry bans during the pandemic count as no admission, which raises the
@@ -120,6 +124,11 @@ foreign citizens instead of people born abroad.
 
 The hand-made choices are listed at the top of [pairs.py](../deep_migration/data/gravity/pairs.py) and
 [visa.py](../deep_migration/data/gravity/visa.py). Twelve small territories have no known distance.
+
+**People closer:** this is the number that the radiation model of Simini et al. (2012) uses. Neither the people of the
+origin nor those of the destination are in it, nor countries exactly as far away. In the version with a direction,
+people count with (1 + cos(angle)) / 2, where the angle is the one between their capital and that of the destination, as
+seen from the origin (Kluge et al. 2022). An unknown distance counts as the median distance.
 
 **Gaps:** like country covariates, yearly ones take the last known earlier value, then the median of that year. A
 migrant stock that was never reported is 0. A corridor without a known distance gets the median over all corridors for

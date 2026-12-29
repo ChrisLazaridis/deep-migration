@@ -27,6 +27,8 @@ LOGARITHMIC = (
     "under5_mortality",
     "conflict_deaths",
     "precipitation",
+    "people_closer",
+    "people_closer_same_direction",
 )
 
 
