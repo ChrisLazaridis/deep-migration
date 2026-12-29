@@ -23,6 +23,7 @@ def data(flows_csv):
         "gravity_model",
         "rolling_mean",
         "minakawa_ggae_gravity",
+        "minakawa_ggae_gravity_scaled",
         "minakawa_mlp_rich",
     ],
 )

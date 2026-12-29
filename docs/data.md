@@ -53,6 +53,7 @@ All inputs are from the year before the forecast.
 | `random_forest`, `surge_classifier` | Flow of the last year |
 | `gravity_model` | Flow of the last year, migrant stock, distance, border, official language; population, GDP per capita and unemployment of both countries. Each training year has its own level, and forecasts use the average level |
 | `minakawa_ggae_gravity`, `minakawa_mlp_paper` | GDP of all countries, distance, and the graph of last year's flows. GDP and distance are not scaled: as in the paper, the models take their logarithms |
+| `minakawa_ggae_gravity_scaled`, `minakawa_mlp_paper_scaled` | The same two models, with GDP and distance scaled |
 | `minakawa_mlp_rich` | GDP, distance and the graph as above, but scaled, plus population, GDP per capita, inflation, unemployment, foreign investment, trade, urban share, women in the labour force, under-5 mortality, life expectancy, conflict, religion, border, official language, colonial tie, visa, migrant stock and flow of the last year |
 
 The first four rows use past flows in migrants. All other models except the two with raw GDP and distance use the scaled

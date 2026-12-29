@@ -453,6 +453,13 @@ class MinakawaGravity(GraphModel):
         return GravityDecoder(self.embedding_dim)
 
 
+@registry.register_model("minakawa_ggae_gravity_scaled")
+class MinakawaGravityScaled(MinakawaGravity):
+    """The model above, fed GDP and distance that are scaled like the inputs of the other models."""
+
+    scaled_inputs = True
+
+
 class MlpGraphModel(GraphModel):
     """A graph model with a neural network as decoder.
 
@@ -518,6 +525,13 @@ class MinakawaMlpPaper(MlpGraphModel):
 
     embedding_dims = (4, 8, 16, 32)
     hidden_widths = (16, 32, 64, 128)
+
+
+@registry.register_model("minakawa_mlp_paper_scaled")
+class MinakawaMlpPaperScaled(MinakawaMlpPaper):
+    """The model above, fed GDP and distance that are scaled like the inputs of the other models."""
+
+    scaled_inputs = True
 
 
 @registry.register_model("minakawa_mlp_rich")
