@@ -18,6 +18,9 @@ CUT_LENGTH = 1.2
 TITLES = {"wape": "WAPE (lower is better)", "cpc": "CPC (higher is better)", "log_rmse": "Log RMSE (lower is better)"}
 HIGHER_IS_BETTER = ("cpc",)
 
+# How many inputs the chart of importances shows at most.
+INPUTS_SHOWN = 25
+
 
 def draw(table, reference, folder):
     """Save the charts `overall.png`, `years.png` and `events.png`.
@@ -208,3 +211,29 @@ def events_chart(table, colours):
     texts = texts.encode(x="text_at:Q", text=alt.Text("mean:Q", format=".2f"))
     title = alt.TitleParams("Surges and declines, all evaluation years")
     return (bars + errors + texts).properties(title=title, width=500, height=alt.Step(14))
+
+
+def importance_chart(importance):
+    """Return one bar per input, for the inputs that move the forecasts most.
+
+    Args:
+        importance: Table with `input` and `importance`, the largest importance first.
+    """
+    # 1. Sorted bars with their numbers
+    rows = importance.head(INPUTS_SHOWN)  # [inputs_shown, 2]
+    base = alt.Chart(rows).encode(y=alt.Y("input:N", sort=rows["input"].to_list(), title=None))
+    axis_title = "Mean absolute SHAP value, in log(1 + flow)"
+    scale = alt.Scale(domain=[0, 1.1 * rows["importance"].max()], nice=False)  # room for the last number
+    bars = base.mark_bar(color=HIGHLIGHT_COLOURS[0]).encode(x=alt.X("importance:Q", title=axis_title, scale=scale))
+    texts = base.mark_text(align="left", dx=4).encode(x="importance:Q", text=alt.Text("importance:Q", format=".4f"))
+
+    # 2. The title says the unit and what a bar means
+    title = alt.TitleParams(
+        "Which inputs move the forecasts of the boosted trees",
+        subtitle=[
+            "Bar: how far the input moves the forecast change in log(1 + flow),",
+            f"up or down, on average over corridors and years. The {len(rows)} largest inputs.",
+            "past_flows: the flows of the five years before, counted together.",
+        ],
+    )
+    return (bars + texts).properties(title=title, width=500, height=alt.Step(20))

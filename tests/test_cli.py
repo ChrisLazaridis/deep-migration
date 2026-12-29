@@ -1,9 +1,10 @@
-"""Runs the four commands one after the other."""
+"""Runs the commands one after the other."""
 
 import polars as pl
 from typer import testing
 
 from deep_migration import cli
+from deep_migration.models import rich
 
 
 def run(*arguments):
@@ -13,7 +14,7 @@ def run(*arguments):
     return result.output
 
 
-def test_commands(flows_csv, tmp_path):
+def test_commands(flows_csv, tmp_path, monkeypatch):
     """Go from a CSV to a report."""
     years = ["--train", "1995-2005", "--validation", "2006-2007", "--evaluation", "2008-2010"]
     run("build-dataset", str(flows_csv), "--name", "toy", *years)
@@ -27,3 +28,9 @@ def test_commands(flows_csv, tmp_path):
     metrics = pl.read_parquet(tmp_path / "reports" / "toy" / "metrics.parquet")
     assert set(metrics["model"]) == {"persistence", "gravity_model", "surge_classifier"}
     assert list((tmp_path / "reports" / "toy").glob("*.png"))
+
+    monkeypatch.setattr(rich.BoostedTrees, "grid", ({"rounds": 2},))
+    for command in ("tune", "train"):
+        run(command, "--dataset", "toy", "--model", "boosted_trees")
+    run("explain", "--dataset", "toy")
+    assert (tmp_path / "reports" / "toy" / "importance.png").exists()

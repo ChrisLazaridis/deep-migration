@@ -52,14 +52,16 @@ All inputs are from the year before the forecast.
 | `destination_scaled_persistence` | Flow of the last year, and the growth of all flows into the destination over the last 2 years |
 | `random_forest`, `surge_classifier` | Flow of the last year |
 | `gravity_model` | Flow of the last year, migrant stock, distance, border, official language; population, GDP per capita and unemployment of both countries. Each training year has its own level, and forecasts use the average level |
+| `poisson_gravity` | The same as `gravity_model`, but it learns the number of migrants itself, not its logarithm |
 | `minakawa_ggae_gravity`, `minakawa_mlp_paper` | GDP of all countries, distance, and the graph of last year's flows. GDP and distance are not scaled: as in the paper, the models take their logarithms |
 | `minakawa_ggae_gravity_scaled`, `minakawa_mlp_paper_scaled` | The same two models, with GDP and distance scaled |
 | `minakawa_mlp_rich` | GDP, distance and the graph as above, but scaled, plus population, GDP per capita, inflation, unemployment, foreign investment, trade, urban share, women in the labour force, under-5 mortality, life expectancy, conflict, religion, border, official language, colonial tie, visa, migrant stock and flow of the last year |
+| `boosted_trees`, `random_forest_rich`, `ridge_rich` | All covariates of `minakawa_mlp_rich`, and the flows of the last 5 years. They learn the change of log(1 + flow) from the last year |
 
 The first four rows use past flows in migrants. All other models except the two with raw GDP and distance use the scaled
 inputs. These are taken as logarithms first: flows, migrant stock, distance, population and its density, labour force, GDP and its growth, GDP per
 capita, inflation, unemployment, foreign investment, trade, remittances, under-5 mortality and conflict
-deaths. Models that learn a flow learn log(1 + flow).
+deaths. Models that learn a flow learn log(1 + flow), except where the table says otherwise.
 
 ## Covariates
 

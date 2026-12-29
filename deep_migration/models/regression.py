@@ -1,4 +1,4 @@
-"""Two regression models: a gravity model of flows and a classifier of surges."""
+"""Regression models: two gravity models of flows and a classifier of surges."""
 
 import numpy as np
 from sklearn import linear_model
@@ -64,6 +64,56 @@ class GravityModel(base.Tunable, base.MigrationModel):
         # A year not seen in training has only zeros here. The year effects sum to 0, so it gets their average.
         years = rows["year"].to_numpy()[:, None] == self.train_years  # [rows, train_years]
         return np.hstack([covariates, years])  # [rows, covariates + train_years]
+
+
+@registry.register_model("poisson_gravity")
+class PoissonGravity(GravityModel):
+    """The gravity model estimated by Poisson pseudo-maximum likelihood (Santos Silva and Tenreyro 2006).
+
+    It has the inputs and year effects of `GravityModel`, but it learns the flows in migrants rather
+    than log(1 + flow), with a ridge penalty that tuning chooses.
+
+    Attributes:
+        alpha: Strength of the penalty. Larger is stronger.
+        train_years: The years seen in `fit` [train_years], one 0/1 input each.
+        regression: The fitted scikit-learn regression.
+    """
+
+    # The strongest penalty comes first, because the first of the best settings wins.
+    grid = (
+        {"alpha": 100},
+        {"alpha": 10},
+        {"alpha": 1},
+        {"alpha": 0.1},
+        {"alpha": 0.01},
+        {"alpha": 0.001},
+        {"alpha": 0.0001},
+        {"alpha": 0.00001},
+        {"alpha": 0.000001},  # practically no penalty
+    )
+
+    def fit(self, train, seed):
+        """Fit the regression.
+
+        Args:
+            train: The training rows with `flow`.
+            seed: Not used.
+        """
+        self.train_years = train["year"].unique().sort().to_numpy()  # [train_years]
+        # Newton steps converge here; the default solver stops early on flows of very different sizes.
+        self.regression = linear_model.PoissonRegressor(alpha=self.alpha, solver="newton-cholesky", max_iter=1000)
+        self.regression.fit(self._inputs(train), train["flow"].to_numpy())  # [rows]
+
+    def predict(self, rows):
+        """Forecast the migrants of every row.
+
+        Args:
+            rows: Table with `year`, `scaled_previous_flow_1` and the covariates.
+
+        Returns:
+            Migrants [rows].
+        """
+        return self.regression.predict(self._inputs(rows))  # [rows]
 
 
 @registry.register_model("surge_classifier")

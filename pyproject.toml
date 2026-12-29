@@ -19,8 +19,13 @@ dependencies = [
 
 # Pick one: `uv sync --extra cpu` on a laptop, `uv sync --extra cuda` on a GPU server.
 [project.optional-dependencies]
-cpu = ["torch==2.14.1"]
-cuda = ["torch==2.14.1"]
+# XGBoost comes in several packages: one without GPU code, one for CUDA 12, and the main one, which Macs need.
+cpu = [
+    "torch==2.14.1",
+    "xgboost-cpu>=3.5.0; sys_platform != 'darwin'",
+    "xgboost>=3.5.0; sys_platform == 'darwin'",
+]
+cuda = ["torch==2.14.1", "xgboost-cu12>=3.5.0"]
 
 [project.scripts]
 deep-migration = "deep_migration.cli:app"

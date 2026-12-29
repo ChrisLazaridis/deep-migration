@@ -19,7 +19,8 @@ forecasting. These rules apply to all new code. The old code is never a model fo
 
 - Main modules: models, data, registry, CLI (typer), reporting (includes visualisation).
 - At most one level of submodules inside a main module.
-- CLI commands: build a dataset from a CSV, tune models on it, train models on it, compare trained models.
+- CLI commands: build a dataset from a CSV, tune models on it, train models on it, compare trained models, and explain
+  which inputs the boosted trees rely on.
   Training and evaluation are separate steps.
 
 ## Data and modelling

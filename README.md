@@ -51,6 +51,16 @@ name, or from last year's flow (`persistence`) if you name none.
 uv run deep-migration compare --dataset oecd --model my_model
 ```
 
+**5. See which inputs matter.** This explains the forecasts of the trained `boosted_trees` with SHAP values: how much each
+input moves a forecast up or down, in log(1 + flow).
+
+```bash
+uv run deep-migration explain --dataset oecd
+```
+
+This shows what the model uses, not what causes migration: inputs that move together share the credit, and the trees can
+use a covariate just to recognise a country.
+
 The GPU is used if there is one. Choose a card with `--device cuda:0`, or the CPU with `--device cpu`.
 
 | Folder | Content |

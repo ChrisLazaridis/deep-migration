@@ -289,9 +289,12 @@ dependencies = [
 cpu = [
     { name = "torch", version = "2.14.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-14-deep-migration-cpu') or (extra == 'extra-14-deep-migration-cpu' and extra == 'extra-14-deep-migration-cuda')" },
     { name = "torch", version = "2.14.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-14-deep-migration-cpu') or (extra == 'extra-14-deep-migration-cpu' and extra == 'extra-14-deep-migration-cuda')" },
+    { name = "xgboost", marker = "sys_platform == 'darwin'" },
+    { name = "xgboost-cpu", marker = "sys_platform != 'darwin'" },
 ]
 cuda = [
     { name = "torch", version = "2.14.1+cu126", source = { registry = "https://download.pytorch.org/whl/cu126" } },
+    { name = "xgboost-cu12" },
 ]
 
 [package.dev-dependencies]
@@ -315,6 +318,9 @@ requires-dist = [
     { name = "torch-geometric", specifier = ">=2.8.1" },
     { name = "typer", specifier = ">=0.30.1" },
     { name = "vl-convert-python", specifier = ">=1.8" },
+    { name = "xgboost", marker = "sys_platform == 'darwin' and extra == 'cpu'", specifier = ">=3.5.0" },
+    { name = "xgboost-cpu", marker = "sys_platform != 'darwin' and extra == 'cpu'", specifier = ">=3.5.0" },
+    { name = "xgboost-cu12", marker = "extra == 'cuda'", specifier = ">=3.5.0" },
 ]
 provides-extras = ["cpu", "cuda"]
 
@@ -1302,6 +1308,54 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/b8/e2/5645a1bc174c53ff8cd305ed76a4a76ba36e155302db20b42b7e78daeef8/vl_convert_python-1.9.0.post1-cp37-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:e6ecfe4b7e2ea9e8c30fd6d6eaea3ef85475be1ad249407d9796dce4ecdb5b32", size = 33366278, upload-time = "2026-01-21T00:09:48.42Z" },
     { url = "https://files.pythonhosted.org/packages/a0/18/88e02899b72fa8273ffb32bde12b0e5776ee0fd9fb29559a49c48ec4c5fa/vl_convert_python-1.9.0.post1-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:3c1558fa0055e88c465bd3d71760cde9fa2c94a95f776a0ef9178252fd820b1f", size = 33520215, upload-time = "2026-01-21T00:09:50.992Z" },
     { url = "https://files.pythonhosted.org/packages/2f/db/6e8616587035bf0745d0f10b1791c7e945180ac5d6b28677d2f2b3ca693c/vl_convert_python-1.9.0.post1-cp37-abi3-win_amd64.whl", hash = "sha256:7e263269ac0d304640ca842b44dfe430ed863accd9edecff42e279bfc48ce940", size = 32051516, upload-time = "2026-01-21T00:09:53.47Z" },
+]
+
+[[package]]
+name = "xgboost"
+version = "3.5.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy", marker = "sys_platform == 'darwin'" },
+    { name = "scipy", marker = "sys_platform == 'darwin'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ee/a7/31e483896066edb329d87df74b8e6319dce74d6fd9fc7455079fa0337d2e/xgboost-3.5.0.tar.gz", hash = "sha256:fe9fc8385e1857db2aa06c80f5f572295cabed4bf4f8d3ed2bb7b04cc3731926", size = 1238588, upload-time = "2026-12-21T14:24:29.773Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/59/c2/44f8e5bbe9cda95ff18526fece6563f215d7bc843b757fa3f2fb77ba4b2b/xgboost-3.5.0-py3-none-macosx_10_15_x86_64.whl", hash = "sha256:b5140d060cfcf4a4bddbc26675f561473c7763eb6cd7c57bb1bc27549804e750", size = 3012988, upload-time = "2026-12-21T14:23:46.086Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/19/c2f9109e22012de683e5f037a5f0d334318726a012bc12445241a7165c4c/xgboost-3.5.0-py3-none-macosx_12_0_arm64.whl", hash = "sha256:fa76c40f60e556581e9494dd7a4d87532a88493adee7699176d8991bd3b4c977", size = 2648116, upload-time = "2026-12-21T14:23:48.718Z" },
+    { url = "https://files.pythonhosted.org/packages/1f/98/b122e2b16f68904d864f2bf83601bf5430dc7edccb2368e6f2371a4ab28d/xgboost-3.5.0-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:83f7207200e0ddc95cc1a673d68f684b45d5442524c3ff9002f142ca98073ae3", size = 64421028, upload-time = "2026-12-21T14:24:00.743Z" },
+    { url = "https://files.pythonhosted.org/packages/ad/1b/58852d3f2087a0e6a15a994991fef61a9d67748372e15b38638fde07e359/xgboost-3.5.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:8c11aec48d8fa5cac306bfd9ff5667bfa5a65a83cdfdee10377b9cc1c761f039", size = 65495265, upload-time = "2026-12-21T14:24:14.227Z" },
+    { url = "https://files.pythonhosted.org/packages/f0/ca/4cedba222ffe12df98fc18635303430d4f1ee9623e231f5eff70680f5386/xgboost-3.5.0-py3-none-win_amd64.whl", hash = "sha256:1b5a6eab140c4be26e565902c91aede564b7b91c5c53d3a703b2176cfb102c6e", size = 55740650, upload-time = "2026-12-21T14:24:24.53Z" },
+    { url = "https://files.pythonhosted.org/packages/10/60/d7fd3ceb4eb5dd2c7cd205ebf304d7df129ab0fac297a70312ade3767fe1/xgboost-3.5.0-py3-none-win_arm64.whl", hash = "sha256:8da4d6cbbe67c4299f0b40fb02030e1b684efb907676c76fa12e4839d6b8a9ab", size = 2190817, upload-time = "2026-12-21T14:24:27.567Z" },
+]
+
+[[package]]
+name = "xgboost-cpu"
+version = "3.5.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy", marker = "sys_platform != 'darwin'" },
+    { name = "scipy", marker = "sys_platform != 'darwin'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/8c/69/a2bba2bc42dbe821b20313f782cf3bd3ecfc61c5ab261e5f99afe49f55b6/xgboost_cpu-3.5.0.tar.gz", hash = "sha256:efb1b75d53e888d2899499eaa795d63f4316c737b9f77f4e788c6983a84a9372", size = 1238934, upload-time = "2026-12-21T14:17:32.605Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/43/0a/b33683846ffac17c44fc5c8447259011125ec77ced1639a381d82ca27fa5/xgboost_cpu-3.5.0-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:73097003b8b546057d9f0f43f82e51b0d9b65b47c533ddc5027e33f2b40fa9aa", size = 5567744, upload-time = "2026-12-21T14:17:30.894Z" },
+    { url = "https://files.pythonhosted.org/packages/77/db/71705804d9016b3473da2e9f14c1d5a0250eae0552f36456ec9304a78b37/xgboost_cpu-3.5.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:fcaa969283cfc268d3fb31f98cb3507591c112362757b73d7ee7c1b82046f32a", size = 6278049, upload-time = "2026-12-21T14:17:28.41Z" },
+    { url = "https://files.pythonhosted.org/packages/84/c9/7030d113bb24c1f3b21519f47ca9c291d44feee12934fa91692f7e57ec90/xgboost_cpu-3.5.0-py3-none-win_amd64.whl", hash = "sha256:246144c8d20a0f2f0b134810dd49cd0baf4019f7243267885395920866eb4bae", size = 2244731, upload-time = "2026-12-21T14:17:25.085Z" },
+    { url = "https://files.pythonhosted.org/packages/9d/93/d5491392e880079f1cfe506178bbae7c1245f96b2937e5ff4e57ed046e87/xgboost_cpu-3.5.0-py3-none-win_arm64.whl", hash = "sha256:676dde21f17a4a57397a405a3c8329997e15cc70c31402051344baa23020eade", size = 2191057, upload-time = "2026-12-21T14:17:22.205Z" },
+]
+
+[[package]]
+name = "xgboost-cu12"
+version = "3.5.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+    { name = "nvidia-nccl-cu12", marker = "sys_platform == 'linux'" },
+    { name = "scipy" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/be/17/dac5f522705386df9e58ebc398774f002dd39021e3874bde76e78ff4f74e/xgboost_cu12-3.5.0-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:75f580290a4cf39a99deeaa6264eee822d3b1950d72ac5bc92c8a99bdccc5ea3", size = 102697303, upload-time = "2026-12-21T14:20:26.171Z" },
+    { url = "https://files.pythonhosted.org/packages/59/67/e36765e3bc116fff027692eb0d5037ad114732415b9edc8a5bbfdf94c72c/xgboost_cu12-3.5.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:3bd8dffba47e1169c0fb63e5c08345d91c11c5acaae24bdf8f07338926693bfe", size = 103794117, upload-time = "2026-12-21T14:20:45.181Z" },
 ]
 
 [[package]]

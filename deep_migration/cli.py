@@ -1,4 +1,4 @@
-"""The command line: build a dataset, tune models, train models and compare them."""
+"""The command line: build a dataset, tune models, train models, compare them and explain one."""
 
 import logging
 import pathlib
@@ -15,6 +15,7 @@ from deep_migration.models import base
 from deep_migration.models import training
 from deep_migration.models import tuning
 from deep_migration.reporting import comparison
+from deep_migration.reporting import importance
 
 app = typer.Typer(
     help="Forecast yearly migration between countries, and compare models.",
@@ -164,3 +165,11 @@ def compare(
     if result.not_trained:
         typer.echo(f"Not trained yet: {', '.join(result.not_trained)}.")
     typer.echo(f"Tables and plots are in {registry.report_folder(dataset_name)}.")
+
+
+@app.command()
+def explain(dataset_name: DatasetName):
+    """Show which inputs the trained boosted trees use for the evaluation years."""
+    data = dataset.Dataset.load(dataset_name)
+    importance.explain(data)
+    typer.echo(f"The contributions, their summary and the chart are in {registry.report_folder(dataset_name)}.")

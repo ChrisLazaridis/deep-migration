@@ -18,6 +18,7 @@ from torch_geometric import nn as geometric_nn
 
 from deep_migration import registry
 from deep_migration.models import base
+from deep_migration.models import rich
 
 
 @dataclasses.dataclass
@@ -539,36 +540,8 @@ class MinakawaMlpRich(MlpGraphModel):
     """Graph encoder with a neural decoder, fed many covariates, all of them scaled."""
 
     scaled_inputs = True
-    pair_features = (
-        "distance_km",
-        "shares_border",
-        "common_official_language",
-        "colonial_tie",
-        "visa_needed",
-        "migrant_stock",
-    )
-    country_features = (
-        "gdp",
-        "gdp_per_capita",
-        "population",
-        "inflation",
-        "unemployment",
-        "foreign_investment",
-        "trade_share",
-        "urban_share",
-        "women_in_labour_force",
-        "under5_mortality",
-        "life_expectancy",
-        "conflict_deaths",
-        "armed_conflict",
-        "war",
-        "share_christian",
-        "share_jewish",
-        "share_muslim",
-        "share_hindu",
-        "share_buddhist",
-        "share_not_religious",
-    )
+    pair_features = rich.PAIR_FEATURES
+    country_features = rich.COUNTRY_FEATURES
     corridor_inputs = (*pair_features, "scaled_previous_flow_1")
     embedding_dims = (8, 16, 32, 64)
     hidden_widths = (32, 64, 128, 256)

@@ -72,7 +72,7 @@ class RandomForest(base.Tunable, base.MigrationModel):
             A tuple that favours, in this order, a larger `min_samples_leaf`, a smaller
             `max_depth`, a larger `min_samples_split` and a smaller `max_samples`.
         """
-        # max_features is left out: with a single input it has no effect.
+        # max_features is left out: it changes which inputs a split may use, not how large the trees get.
         depth = math.inf if settings["max_depth"] is None else settings["max_depth"]
         return (-settings["min_samples_leaf"], depth, -settings["min_samples_split"], settings["max_samples"])
 

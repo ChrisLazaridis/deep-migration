@@ -25,6 +25,9 @@ def data(flows_csv):
         "minakawa_ggae_gravity",
         "minakawa_ggae_gravity_scaled",
         "minakawa_mlp_rich",
+        "boosted_trees",
+        "random_forest_rich",
+        "poisson_gravity",
     ],
 )
 def test_tuning(data, name, monkeypatch):
@@ -33,6 +36,7 @@ def test_tuning(data, name, monkeypatch):
     monkeypatch.setattr(model_class, "trials", 2)
     monkeypatch.setattr(model_class, "n_estimators", 5, raising=False)
     monkeypatch.setattr(model_class, "MAX_EPOCHS", 20, raising=False)
+    monkeypatch.setattr(model_class, "MAX_ROUNDS", 100, raising=False)
 
     settings = tuning.Tuner(data, name, "cpu").tune()
 
