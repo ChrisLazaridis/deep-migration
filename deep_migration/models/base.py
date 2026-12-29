@@ -15,12 +15,12 @@ SURGE_PROBABILITY = 0.5
 def log_flow(flow):
     """Return log(1 + flow).
 
-    Models that work in logs may forecast values between -1 and 0. Those stay finite here.
+    Some models forecast slightly less than 0 migrants. That counts as 0, for every model alike.
 
     Args:
         flow: Migrants, reported or forecast [rows].
     """
-    return np.log1p(np.maximum(flow, -1 + 1e-12))
+    return np.log1p(np.maximum(flow, 0))
 
 
 def log_change(flow, previous_flow):

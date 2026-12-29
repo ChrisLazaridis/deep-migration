@@ -65,7 +65,7 @@ def row_terms(forecasts, classifiers):
     forecast = forecasts["forecast"].to_numpy()  # [rows]
     is_probability = forecasts["model"].is_in(classifiers).to_numpy()  # [rows]
 
-    # 2. Errors. Negative forecasts count as zero migrants, but stay as they are in logs.
+    # 2. Errors. Negative forecasts count as zero migrants. `log_flow` does the same.
     prediction = np.maximum(forecast, 0)  # [rows]
     error = flow - prediction  # [rows]
     log_error = base.log_flow(flow) - base.log_flow(forecast)  # [rows]

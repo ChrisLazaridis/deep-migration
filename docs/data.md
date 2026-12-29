@@ -15,6 +15,7 @@
   graph models also see the other active corridors, as part of the graph, but do not learn from their flows.
 - **Unreported flows** are missing, not zero. Where a model needs a past flow that was not reported, it gets the
   last reported one, or 0 if there was none.
+- **Forecasts below 0** count as 0 migrants, for every model, in tuning and in the comparison.
 - **Former states:** some destinations report migrants from Yugoslavia, Serbia and Montenegro, the Soviet Union or
   Czechoslovakia. In the training years, such a number is split over the present countries in
   [former_states.py](../deep_migration/data/former_states.py). This is a choice per dataset: with
