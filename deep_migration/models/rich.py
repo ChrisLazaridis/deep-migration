@@ -45,6 +45,12 @@ COUNTRY_FEATURES = (
     "share_hindu",
     "share_buddhist",
     "share_not_religious",
+    "temperature",
+    "precipitation",
+    "rainy_days",
+    "temperature_anomaly",
+    "precipitation_anomaly",
+    "rainy_days_anomaly",
 )
 
 

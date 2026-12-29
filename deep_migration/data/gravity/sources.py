@@ -12,6 +12,9 @@ import urllib.request
 
 RAW_FOLDER = pathlib.Path("Data/gravity")
 
+# The climate portal refuses the name that Python sends by default.
+USER_AGENT = "research-data-client"
+
 logger = logging.getLogger(__name__)
 
 
@@ -20,9 +23,9 @@ class Source:
     """One raw file, or one folder of files.
 
     Attributes:
-        file: Its name in the raw folder.
+        file: Its name in the raw folder. In a source with many files, `{}` stands for the part that differs.
         page: Web page of the data.
-        url: Address for the download, or None if it has to be fetched by hand.
+        url: Address for the download, or None if it has to be fetched by hand. It has `{}` where `file` has one.
     """
 
     file: str
@@ -72,6 +75,17 @@ SOURCES = {
         page="https://ucdp.uu.se/downloads/",
         url="https://ucdp.uu.se/downloads/organizedviolencecy/organizedviolencecy-261-csv.zip",
     ),
+    "cru_cy": Source(
+        file="cru_cy/{}",
+        page="https://crudata.uea.ac.uk/cru/data/hrg/cru_ts_4.10/crucy.2606161920.v4.10/",
+        url="https://crudata.uea.ac.uk/cru/data/hrg/cru_ts_4.10/crucy.2606161920.v4.10/countries/{}",
+    ),
+    "cckp": Source(
+        file="cckp/{}.json",
+        page="https://climateknowledgeportal.worldbank.org/",
+        url="https://cckpapi.worldbank.org/cckp/v1/cru-x0.5_timeseries_{}_timeseries_annual_1901-2022_mean_"
+        "historical_cru_ts4.07_mean/all_countries?_format=json",
+    ),
     "demig_visa": Source(
         file="DEMIG_VISA_data.xlsx",
         page="https://www.migrationinstitute.net/demig",
@@ -96,24 +110,30 @@ SOURCES = {
 }
 
 
-def raw_file(name):
+def raw_file(name, part=""):
     """Return the path of a raw file and download it first if it is missing.
 
     Args:
         name: One of the names in `SOURCES`.
+        part: For a source with many files, the text that replaces `{}` in its file and address.
+
+    Returns:
+        The path of the file in the raw folder.
 
     Raises:
         FileNotFoundError: If the file is missing and has to be fetched by hand.
     """
     source = SOURCES[name]
-    path = RAW_FOLDER / source.file
+    path = RAW_FOLDER / source.file.format(part)
     if path.exists():
         return path
     if source.url is None:
         raise FileNotFoundError(f"Get '{source.file}' from {source.page} and put it into {RAW_FOLDER}.")
-    logger.info("Downloading %s", source.url)
-    RAW_FOLDER.mkdir(parents=True, exist_ok=True)
+    url = source.url.format(part)
+    logger.info("Downloading %s", url)
+    path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(f"{path.name}.partial")
-    with urllib.request.urlopen(source.url) as response, partial.open("wb") as target:
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(request) as response, partial.open("wb") as target:
         shutil.copyfileobj(response, target)
     return partial.rename(path)

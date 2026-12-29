@@ -8,14 +8,18 @@ import logging
 
 import polars as pl
 
-from deep_migration.data.gravity import conflict, economy, pairs, religion, stocks, store, visa
+from deep_migration.data.gravity import climate, conflict, economy, pairs, religion, stocks, store, visa
 
 logger = logging.getLogger(__name__)
 
 
 def build_country_years():
-    """Build the table of all country covariates, one row per value."""
-    table = pl.concat([economy.build(), religion.build(), conflict.build()])
+    """Build the table of all country covariates, one row per value.
+
+    Returns:
+        A table with `country`, `year`, `feature`, `value` and `source`, sorted by feature, country and year.
+    """
+    table = pl.concat([economy.build(), religion.build(), conflict.build(), climate.build()])
     return table.sort("feature", "country", "year")
 
 

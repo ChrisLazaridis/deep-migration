@@ -3,7 +3,7 @@
 A small framework for yearly forecasts of migration between countries. You give it a CSV of flows. It turns
 the CSV into a dataset, tunes a set of forecasting models on it, and compares them with any model you write.
 
-The covariates (population, income, distance, visas, conflict and so on) are part of the package, so there is
+The covariates (population, income, distance, visas, conflict, climate and so on) are part of the package, so there is
 nothing to download. See [docs/data.md](docs/data.md) for their sources and for what each model is fed.
 
 ## Install

@@ -55,13 +55,13 @@ All inputs are from the year before the forecast.
 | `poisson_gravity` | The same as `gravity_model`, but it learns the number of migrants itself, not its logarithm |
 | `minakawa_ggae_gravity`, `minakawa_mlp_paper` | GDP of all countries, distance, and the graph of last year's flows. GDP and distance are not scaled: as in the paper, the models take their logarithms |
 | `minakawa_ggae_gravity_scaled`, `minakawa_mlp_paper_scaled` | The same two models, with GDP and distance scaled |
-| `minakawa_mlp_rich` | GDP, distance and the graph as above, but scaled, plus population, GDP per capita, inflation, unemployment, foreign investment, trade, urban share, women in the labour force, under-5 mortality, life expectancy, conflict, religion, border, official language, colonial tie, visa, migrant stock and flow of the last year |
+| `minakawa_mlp_rich` | GDP, distance and the graph as above, but scaled, plus population, GDP per capita, inflation, unemployment, foreign investment, trade, urban share, women in the labour force, under-5 mortality, life expectancy, conflict, religion, climate (six covariates), border, official language, colonial tie, visa, migrant stock and flow of the last year |
 | `boosted_trees`, `random_forest_rich`, `ridge_rich` | All covariates of `minakawa_mlp_rich`, and the flows of the last 5 years. They learn the change of log(1 + flow) from the last year |
 
 The first four rows use past flows in migrants. All other models except the two with raw GDP and distance use the scaled
-inputs. These are taken as logarithms first: flows, migrant stock, distance, population and its density, labour force, GDP and its growth, GDP per
-capita, inflation, unemployment, foreign investment, trade, remittances, under-5 mortality and conflict
-deaths. Models that learn a flow learn log(1 + flow), except where the table says otherwise.
+inputs. These are taken as logarithms first: flows, migrant stock, distance, population and its density, labour force,
+GDP and its growth, GDP per capita, inflation, unemployment, foreign investment, trade, remittances, under-5 mortality,
+conflict deaths and precipitation. Models that learn a flow learn log(1 + flow), except where the table says otherwise.
 
 ## Covariates
 
@@ -81,13 +81,23 @@ for a covariate by the name below. A dataset can have years from 1961 to 2026.
 | `conflict_deaths` | deaths in the year | 1989–2025 | UCDP Organized Violence |
 | `armed_conflict`, `war` | 1 from 25 and from 1,000 deaths in the year on, else 0 | 1989–2025 | UCDP Organized Violence |
 | `share_christian`, `share_jewish`, `share_muslim`, `share_hindu`, `share_buddhist`, `share_not_religious` | share of these six groups together | every 5 years, 1960–2010 | World Religion Project |
+| `temperature`, `precipitation` | °C on average, mm in the year | 1960–2025 | CRU CY 4.10, then the World Bank climate portal, which ends in 2022 |
+| `rainy_days` | days in the year with at least 0.1 mm | 1960–2025 | CRU CY 4.10 |
+| `temperature_anomaly`, `precipitation_anomaly`, `rainy_days_anomaly` | standard deviations | 1960–2025 | Computed from the three rows above |
 
-- **Fallbacks** are scaled to the World Bank level in the nearest year that both have, so that a change of source does
-  not change the level. Growth rates are not scaled.
+- **Climate** values are averages over the area of a country, not over its people. An anomaly says how unusual a year
+  was: the value minus the mean of the 30 years before, divided by their standard deviation. The portal fills in 18
+  countries and territories, among them Taiwan and Palestine. Neither source has their rainy days, so they get the median,
+  like every gap. Their other values, also the anomalies, stay at those of 2022 in later years. Where weather stations
+  are missing, CRU uses the average of 1961–1990. Where that makes all 30 years equal, such as for rain in the Falkland
+  Islands, there is no anomaly.
+- **Fallbacks** for the economy and the population are scaled to the World Bank level in the nearest year that both
+  have, so that a change of source does not change the level. Growth rates are not scaled.
 - **Gaps** take the last known earlier value. If a country has none, it gets that year's median over all countries
   with a value. A later value is never used. A model that needs a covariate from before its first year stops with a
   message.
-- **Revised figures:** these are the figures published in December 2026, not the ones known in the year itself.
+- **Revised figures:** these are the figures published in December 2026, not the ones known in the year itself. The climate
+  figures of a year come out in the middle of the next one.
 - **Former states:** in the religion, conflict and visa data, Serbia continues Yugoslavia and Russia the Soviet Union.
   The World Bank and the UN give each present country its own series, also for the years before it was founded.
 
@@ -128,6 +138,8 @@ stay under the terms of their sources, not under the licence of the code.
 | [OECD](https://data-explorer.oecd.org/) | OECD, International Migration Database | [OECD terms](https://www.oecd.org/en/about/terms-conditions.html), by default CC BY 4.0 |
 | [Penn World Table 11.0](https://www.rug.nl/ggdc/productivity/pwt/) | Feenstra, Inklaar and Timmer (2015), The Next Generation of the Penn World Table, American Economic Review 105(10) | CC BY 4.0 |
 | [UCDP](https://ucdp.uu.se/downloads/) | Uppsala Conflict Data Program, Organized Violence dataset 26.1 | CC BY 4.0 |
+| [CRU CY 4.10](https://crudata.uea.ac.uk/cru/data/hrg/cru_ts_4.10/crucy.2606161920.v4.10/) | Climatic Research Unit, University of East Anglia; Harris, Osborn, Jones and Lister (2020), Version 4 of the CRU TS monthly high-resolution gridded multivariate climate dataset, Scientific Data 7, 109 | ODbL 1.0, the contents DbCL 1.0: credit the source and share derived tables under the same licence. This covers all climate values here, also the anomalies |
+| [World Bank climate portal](https://climateknowledgeportal.worldbank.org/) | World Bank, Climate Change Knowledge Portal, observed data from CRU TS 4.07 | CC BY 4.0 |
 | [CEPII Gravity](https://www.cepii.fr/CEPII/en/bdd_modele/bdd_modele_item.asp?id=8), version 202211 | Conte, Cotterlaz and Mayer (2022), The CEPII Gravity Database, CEPII Working Paper 2022-05 | Etalab 2.0 |
 | [CEPII GeoDist](https://www.cepii.fr/CEPII/en/bdd_modele/bdd_modele_item.asp?id=6) | Mayer and Zignago (2011), Notes on CEPII's distances measures, CEPII Working Paper 2011-25 | Etalab 2.0 |
 | [World Religion Project](https://correlatesofwar.org/data-sets/world-religion-data/) | Maoz and Henderson (2013), The World Religion Dataset, 1945–2010, International Interactions 39 | None stated |

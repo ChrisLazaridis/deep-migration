@@ -26,6 +26,7 @@ LOGARITHMIC = (
     "remittances_share",
     "under5_mortality",
     "conflict_deaths",
+    "precipitation",
 )
 
 
