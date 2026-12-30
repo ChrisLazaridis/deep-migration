@@ -19,7 +19,6 @@ def data(flows_csv):
     "name",
     [
         "random_forest",
-        "surge_classifier",
         "gravity_model",
         "rolling_mean",
         "minakawa_ggae_gravity",

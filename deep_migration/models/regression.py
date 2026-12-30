@@ -1,4 +1,4 @@
-"""Regression models: two gravity models of flows and a classifier of surges."""
+"""Regression models: two gravity models of flows."""
 
 import numpy as np
 from sklearn import linear_model
@@ -114,53 +114,3 @@ class PoissonGravity(GravityModel):
             Migrants [rows].
         """
         return self.regression.predict(self._inputs(rows))  # [rows]
-
-
-@registry.register_model("surge_classifier")
-class SurgeLogisticRegression(base.Tunable, base.SurgeClassifier):
-    """A logistic regression of whether a flow surges on the size of last year's flow.
-
-    Attributes:
-        alpha: Strength of the penalty. Larger is stronger.
-        regression: The fitted scikit-learn regression.
-    """
-
-    uses_seed = False
-    # The strongest penalty comes first, because the first of the best settings wins.
-    grid = ({"alpha": 100}, {"alpha": 10}, {"alpha": 1}, {"alpha": 0.1}, {"alpha": 0.01})
-
-    def __init__(self, alpha=1.0):
-        """Keep the strength of the penalty.
-
-        Args:
-            alpha: Positive strength of the penalty.
-        """
-        self.alpha = alpha
-
-    def fit(self, train, seed):
-        """Learn which flows surge. Both kinds of flow get the same total weight.
-
-        Args:
-            train: The training rows with `flow`, `previous_flow_1` and `scaled_previous_flow_1`.
-            seed: Not used.
-        """
-        surged = base.is_surge(train["flow"].to_numpy(), train["previous_flow_1"].to_numpy())  # [rows]
-        self.regression = linear_model.LogisticRegression(
-            alpha=self.alpha, class_weight="balanced", random_state=0, solver="lbfgs", max_iter=1000
-        )
-        self.regression.fit(self._inputs(train), surged)
-
-    def predict(self, rows):
-        """Forecast the probability that each flow surges.
-
-        Args:
-            rows: Table with `scaled_previous_flow_1`.
-
-        Returns:
-            Probabilities between 0 and 1 [rows].
-        """
-        return self.regression.predict_proba(self._inputs(rows))[:, 1]  # [rows]
-
-    def _inputs(self, rows):
-        """Return the scaled flow of last year [rows, 1]."""
-        return rows.select("scaled_previous_flow_1").to_numpy()  # [rows, 1]

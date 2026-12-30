@@ -51,7 +51,7 @@ All inputs are from the year before the forecast.
 | `rolling_mean`, `rolling_median`, `linear_drift` | Flows of the last 5 years, or of fewer if tuning chooses so |
 | `exponentially_weighted_mean` | Flows of the last 5 years |
 | `destination_scaled_persistence` | Flow of the last year, and the growth of all flows into the destination over the last 2 years |
-| `random_forest`, `surge_classifier` | Flow of the last year |
+| `random_forest` | Flow of the last year |
 | `gravity_model` | Flow of the last year, migrant stock, distance, border, official language; population, GDP per capita and unemployment of both countries. Each training year has its own level, and forecasts use the average level |
 | `radiation_model`, `radiation_model_directional` | Population of all countries, distance, and the flows of the last year, added up per origin over its active corridors. That sum is spread over the destinations. Nothing is learned and nothing is scaled |
 | `poisson_gravity` | The same as `gravity_model`, but it learns the number of migrants itself, not its logarithm |

@@ -25,18 +25,14 @@ INPUTS_SHOWN = 25
 def draw(table, reference, folder):
     """Save the charts `overall.png`, `years.png` and `events.png`.
 
-    Classifiers have no WAPE, CPC or log RMSE, so they only appear in `events.png`. If all models
-    are classifiers, only that chart is drawn.
-
     Args:
         table: The table of `metrics.metrics_table`.
         reference: Name of the reference model.
         folder: Folder to write to.
     """
     colours = model_colours(table, reference)
-    if table.filter(pl.col("metric") == "wape")["mean"].count():
-        save_chart(overall_chart(table, colours), folder / "overall.png")
-        save_chart(years_chart(table, colours, reference), folder / "years.png")
+    save_chart(overall_chart(table, colours), folder / "overall.png")
+    save_chart(years_chart(table, colours, reference), folder / "years.png")
     save_chart(events_chart(table, colours), folder / "events.png")
 
 
@@ -181,7 +177,6 @@ def events_chart(table, colours):
     """Return the grouped bars of surge and decline F1 over all evaluation years."""
     # 1. One bar per model and direction, sorted by surge F1
     rows = table.filter(pl.col("scope") == "all", pl.col("metric").is_in(["surge_f1", "decline_f1"]))
-    rows = rows.filter(pl.col("mean").is_not_null())
     order = rows.filter(pl.col("metric") == "surge_f1").sort("mean", descending=True)["model"].to_list()
     rows = add_bar_columns(rows, colours).with_columns(
         pl.col("metric").replace_strict({"surge_f1": "Surge", "decline_f1": "Decline"}).alias("direction"),

@@ -51,6 +51,11 @@ name, or from last year's flow (`persistence`) if you name none.
 uv run deep-migration compare --dataset oecd --model my_model
 ```
 
+It also scores how well every model forecasts surges and declines. A flow surges when log(1 + flow) rises by more than
+0.35 from the year before (about 42% more migrants), and declines when it falls by more than 0.35. A model forecasts a
+surge when its own forecast rises that much. Precision, recall and F1 are in `metrics.parquet`: overall, per year and per
+destination.
+
 **5. See which inputs matter.** This explains the forecasts of the trained `boosted_trees` with SHAP values: how much each
 input moves a forecast up or down, in log(1 + flow).
 
@@ -103,7 +108,6 @@ class MyModel(base.MigrationModel):
   To get the covariates in their own units instead, set `scaled_inputs = False`.
 - `predict` returns the expected number of migrants for each row, in the same order.
 - Any library works. For a neural network, put it on `self.device`.
-- To forecast the probability of a surge instead, extend `base.SurgeClassifier`.
 
 [docs/data.md](docs/data.md) lists all covariates. The interface is documented in
 [models/base.py](deep_migration/models/base.py).

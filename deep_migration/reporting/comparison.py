@@ -7,7 +7,6 @@ import polars as pl
 
 from deep_migration import registry
 from deep_migration.data import dataset as datasets
-from deep_migration.models import base
 from deep_migration.models import training
 from deep_migration.models import tuning
 from deep_migration.reporting import metrics
@@ -55,13 +54,12 @@ def compare(dataset, reference, device):
             f"The reference model '{reference}' has not been trained on '{dataset.name}'. "
             f"Run train first, or choose from: {', '.join(trained)}."
         )
-    classifiers = [name for name in trained if issubclass(registry.get_model(name), base.SurgeClassifier)]
 
     # 2. Forecast and score
     forecasts = pl.concat([forecast_model(dataset, name, device) for name in trained])
-    terms = metrics.row_terms(forecasts, classifiers)  # [rows, columns + terms]
-    table = metrics.metrics_table(terms, classifiers)
-    paired = differences(terms, reference, classifiers)
+    terms = metrics.row_terms(forecasts)  # [rows, columns + terms]
+    table = metrics.metrics_table(terms)
+    paired = differences(terms, reference)
 
     # 3. Write the report
     folder = registry.report_folder(dataset.name)
@@ -123,14 +121,13 @@ def draw_counts(corridor_count):
     return np.stack([np.bincount(draw, minlength=corridor_count) for draw in draws])  # [replicates, corridors]
 
 
-def weighted_metrics(model_terms, corridors, weights, surge_only):
+def weighted_metrics(model_terms, corridors, weights):
     """Score one model on weighted sets of corridors, averaged over its seeds.
 
     Args:
         model_terms: The rows of one model from `metrics.row_terms`.
         corridors: Table [corridors] with `origin` and `destination`, the order of the weights.
         weights: Array [samples, corridors] that says how often each corridor counts.
-        surge_only: True if the model is a classifier.
 
     Returns:
         A dict from metric name to an array [samples].
@@ -141,11 +138,11 @@ def weighted_metrics(model_terms, corridors, weights, surge_only):
         sums = corridors.join(sums, on=datasets.CORRIDOR, how="left", maintain_order="left")
         totals = weights @ sums.select(metrics.TERMS).to_numpy()  # [samples, terms]
         columns = dict(zip(metrics.TERMS, totals.T))  # each [samples]
-        per_seed.append(metrics.metrics_from_sums(columns, surge_only))
+        per_seed.append(metrics.metrics_from_sums(columns))
     return {name: np.mean([values[name] for values in per_seed], axis=0) for name in metrics.METRICS}  # each [samples]
 
 
-def differences(terms, reference, classifiers):
+def differences(terms, reference):
     """Compare every model with the reference, over all evaluation years together.
 
     The interval comes from a paired bootstrap over corridors: every model is scored on the same
@@ -154,12 +151,11 @@ def differences(terms, reference, classifiers):
     Args:
         terms: The table made by `metrics.row_terms` for all models, including the reference.
         reference: Name of the reference model.
-        classifiers: Names of the models that are classifiers.
 
     Returns:
         A table with `model`, `reference`, `metric`, `difference` (model minus reference), and
-        `lower` and `upper`, the bounds of its 95% interval. They are empty where one of the two
-        models does not have the metric.
+        `lower` and `upper`, the bounds of its 95% interval. They are empty where the metric is
+        undefined.
     """
     # 1. The first weight row counts every corridor once, the others are the bootstrap replicates
     corridors = terms.select(datasets.CORRIDOR).unique().sort(datasets.CORRIDOR)  # [corridors, 2]
@@ -170,7 +166,7 @@ def differences(terms, reference, classifiers):
     values = {}
     for name in names:
         model_terms = terms.filter(pl.col("model") == name)
-        values[name] = weighted_metrics(model_terms, corridors, weights, name in classifiers)
+        values[name] = weighted_metrics(model_terms, corridors, weights)
 
     # 3. Subtract the reference
     records = []

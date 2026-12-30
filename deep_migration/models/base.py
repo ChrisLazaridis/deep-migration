@@ -8,8 +8,6 @@ import numpy as np
 # A flow surges when log(1 + flow) rises by more than this from one year to the next, and it
 # declines when it falls by more than this.
 SURGE_THRESHOLD = 0.35
-# A classifier forecasts a surge from this probability on.
-SURGE_PROBABILITY = 0.5
 
 
 def log_flow(flow):
@@ -106,14 +104,6 @@ class MigrationModel(abc.ABC):
         return joblib.load(path)
 
 
-class SurgeClassifier(MigrationModel):
-    """Forecasts the probability that a flow surges.
-
-    The only difference to `MigrationModel` is that `predict` returns a probability between 0 and 1.
-    A surge is forecast when it is at least `SURGE_PROBABILITY`.
-    """
-
-
 class Tunable:
     """Adds a choice of settings to a model, so that the tuner accepts it.
 
@@ -122,8 +112,7 @@ class Tunable:
 
     Attributes:
         grid: A few settings that are all tried, as dicts of constructor arguments. The first of
-            the best ones wins. Leave it empty to search with `suggest` instead. A
-            `SurgeClassifier` always needs a grid.
+            the best ones wins. Leave it empty to search with `suggest` instead.
         trials: How many settings the search tries.
     """
 

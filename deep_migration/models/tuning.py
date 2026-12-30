@@ -15,7 +15,6 @@ import joblib
 import numpy as np
 import optuna
 import polars as pl
-from sklearn import metrics
 
 from deep_migration import registry
 from deep_migration.models import base
@@ -58,7 +57,6 @@ class ValidationYear:
         rows: The rows to forecast [rows].
         positions: Where the scored rows are among the rows to forecast [n].
         flow: Reported flows of the scored rows [n].
-        previous_flow: Flows of the year before of the scored rows [n].
         draws: Positions among the scored rows of every bootstrap draw [replicates, n].
     """
 
@@ -67,7 +65,6 @@ class ValidationYear:
     rows: pl.DataFrame
     positions: np.ndarray
     flow: np.ndarray
-    previous_flow: np.ndarray
     draws: np.ndarray
 
 
@@ -80,8 +77,8 @@ class Run:
         seed: The seed.
         epochs: The chosen number of epochs, or None for models without epochs.
         largest_epochs: The last point at which training could have stopped, or None.
-        score: The error at the chosen point. For surge classifiers it is the F1 score.
-        replicates: Bootstrap replicates of the error [replicates], or None for surge classifiers.
+        score: The error at the chosen point.
+        replicates: Bootstrap replicates of the error [replicates], or None for trials read from the study.
     """
 
     year: int
@@ -300,7 +297,6 @@ class Tuner:
             rows=rows,
             positions=scored["position"].to_numpy(),  # [n]
             flow=scored["flow"].to_numpy(),  # [n]
-            previous_flow=scored["previous_flow"].to_numpy(),  # [n]
             draws=bootstrap_draws(scored.height),  # [replicates, n]
         )
 
@@ -336,14 +332,6 @@ class Tuner:
         score = float(absolute_errors[chosen].mean())
         return Run(year.year, seed, checkpoints[chosen], checkpoints[-1], score, replicates)
 
-    def _surge_run(self, settings, year, seed):
-        """Fit one surge classifier and return its `Run`, scored by F1."""
-        _, probabilities = self._forecast(settings, year, seed)  # [1, n]
-        predicted = probabilities[0] >= base.SURGE_PROBABILITY  # [n]
-        surged = base.is_surge(year.flow, year.previous_flow)  # [n]
-        score = float(metrics.f1_score(surged, predicted, zero_division=0))
-        return Run(year.year, seed, None, None, score, None)
-
     def _record(self, stage, number, settings, run):
         """Add the row of one fit to the table of trials."""
         self._fits.append(
@@ -362,21 +350,18 @@ class Tuner:
         """Run every setting of the grid once.
 
         Returns:
-            The first of the best settings and its `Run` objects, one per validation year. Higher
-            scores are better for surge classifiers, lower errors for all other models.
+            The first of the best settings and its `Run` objects, one per validation year.
         """
-        classifier = issubclass(self.model_class, base.SurgeClassifier)
-        run_year = self._surge_run if classifier else self._error_run
         all_runs = []
         scores = []
         for number, settings in enumerate(self.model_class.grid):
-            runs = [run_year(settings, year, SEARCH_SEED) for year in self._years]
+            runs = [self._error_run(settings, year, SEARCH_SEED) for year in self._years]
             for run in runs:
                 self._record("grid", number, settings, run)
             all_runs.append(runs)
             scores.append(np.mean([run.score for run in runs]))
             logger.info("%s: grid setting %d scored %.4f", self.model_name, number, scores[-1])
-        winner = int(np.argmax(scores) if classifier else np.argmin(scores))
+        winner = int(np.argmin(scores))
         return dict(self.model_class.grid[winner]), all_runs[winner]
 
     def _objective(self, trial):
