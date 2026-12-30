@@ -213,6 +213,7 @@ class GraphModel(base.Tunable, base.MigrationModel):
         corridor_inputs: Columns with the inputs of every corridor.
         scaled_inputs: False, so that GDP and distance are not standardised.
         embedding_dims: Embedding sizes the search chooses from.
+        max_learning_rate: Largest learning rate the search tries.
         MAX_EPOCHS: Last epoch of `fit_with_checkpoints`.
         CHECKPOINT_INTERVAL: Epochs between two checkpoints.
     """
@@ -223,6 +224,7 @@ class GraphModel(base.Tunable, base.MigrationModel):
     country_features = ("gdp",)
     corridor_inputs = ("distance_km",)
     embedding_dims = ()
+    max_learning_rate = 2e-2
     trials = 40
     MAX_EPOCHS = 1000
     CHECKPOINT_INTERVAL = 10
@@ -265,7 +267,7 @@ class GraphModel(base.Tunable, base.MigrationModel):
         """
         return {
             "encoder_layers": trial.suggest_categorical("encoder_layers", [1, 2]),
-            "learning_rate": trial.suggest_float("learning_rate", 1e-4, 2e-2, log=True),
+            "learning_rate": trial.suggest_float("learning_rate", 1e-4, cls.max_learning_rate, log=True),
             "weight_decay": trial.suggest_float("weight_decay", 1e-8, 1e-3, log=True),
             "dropout": trial.suggest_float("dropout", 0.0, 0.4),
             "embedding_dim": trial.suggest_categorical("embedding_dim", list(cls.embedding_dims)),
@@ -441,6 +443,7 @@ class MinakawaGravity(GraphModel):
     """Graph encoder with a gravity decoder, fed the logarithms of GDP and distance."""
 
     embedding_dims = (1, 4, 8, 16)
+    max_learning_rate = 1e-1
 
     def _build_decoder(self, edge_channels):
         """Create the gravity decoder.
