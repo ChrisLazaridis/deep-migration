@@ -1,6 +1,6 @@
 """Builds the visa covariate: whether a nationality needs a visa to enter a country in a year.
 
-DEMIG VISA covers 1990 to 2013 and the Passport Index covers 2017 onwards. A pair and year without
+DEMIG VISA covers 1973 to 2013 and the Passport Index covers 2017 onwards. A pair and year without
 data has no row, so there is nothing for 2014 to 2016.
 """
 
@@ -12,7 +12,7 @@ DEMIG = "DEMIG VISA"
 PASSPORT_INDEX = "Passport Index"
 
 # The sheet also has a 2014 column, but it is nearly empty.
-DEMIG_YEARS = range(1990, 2014)
+DEMIG_YEARS = range(1973, 2014)
 
 # DEMIG country names whose code cannot be taken from the file. All other wrong codes (North Korea as
 # PNG, shifted blocks of origin codes) are repaired by giving each name its most frequent code.
@@ -21,10 +21,10 @@ DEMIG_YEARS = range(1990, 2014)
 DEMIG_NAME_CODES = {
     "Dominican Republic": "DOM",  # coded as Dominica
     "Romania": "ROU",  # coded ROM
-    "German Federal Republic": "DEU",  # as origin, 1990 to 1992, before Germany has its own rows
+    "German Federal Republic": "DEU",  # as origin, up to 1992, before Germany has its own rows
     "Germany Federal Republic": "DEU",  # the same as destination
-    "USSR": "RUS",  # 1990 to 1992
-    "Yugoslavia": "SRB",  # 1990 to 2003
+    "USSR": "RUS",  # up to 1992
+    "Yugoslavia": "SRB",  # up to 2003
     "Serbia and Montenegro": "SRB",  # 2004 to 2006
     "Vietnam, Rep of (South Vietnam)": None,  # coded VNM like the Socialist Republic
 }

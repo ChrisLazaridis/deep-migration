@@ -132,9 +132,12 @@ for a covariate by the name below. A dataset can have years from 1961 to 2026.
 | `population_growth`, `population_density` | %, per km² | 1960–2025 | World Bank, then UN World Population Prospects |
 | `life_expectancy`, `under5_mortality` | years, per 1,000 births | 1960–2025 | World Bank, then UN World Population Prospects |
 | `gdp`, `gdp_per_capita` | constant 2015 US$ | 1960–2025 | World Bank, then Penn World Table |
-| `gdp_growth`, `inflation` | % | 1961/1960–2025 | World Bank |
-| `trade_share`, `foreign_investment`, `remittances_share` | % of GDP | 1960/1970–2025 | World Bank |
-| `unemployment`, `labour_force`, `women_in_labour_force` | %, persons, % | 1990/1991–2025 | World Bank |
+| `gdp_growth` | % | 1960–2025 | World Bank, then Penn World Table |
+| `inflation` | % | 1960–2025 | World Bank: consumer prices, then the prices of all of GDP (GDP deflator) |
+| `trade_share` | % of GDP | 1960–2025 | World Bank: national accounts, then the balance of payments, then trade in goods, scaled |
+| `foreign_investment`, `remittances_share` | % of GDP | 1970–2025 | World Bank |
+| `unemployment` | % | 1960–2025 | World Bank: ILO model from 1991 on, then national estimates |
+| `labour_force`, `women_in_labour_force` | persons, % | 1960–2025 | World Bank: ILO model from 1990 on, then national participation rates times the people from 15 on |
 | `urban_share`, `secondary_enrolment` | % | 1960/1970–2025 | World Bank |
 | `conflict_deaths` | deaths in the year | 1989–2025 | UCDP Organized Violence |
 | `armed_conflict`, `war` | 1 from 25 and from 1,000 deaths in the year on, else 0 | 1989–2025 | UCDP Organized Violence |
@@ -150,10 +153,15 @@ for a covariate by the name below. A dataset can have years from 1961 to 2026.
   are missing, CRU uses the average of 1961–1990. Where that makes all 30 years equal, such as for rain in the Falkland
   Islands, there is no anomaly.
 - **Fallbacks** for the economy and the population are scaled to the World Bank level in the nearest year that both
-  have, so that a change of source does not change the level. Growth rates are not scaled.
+  have, so that a change of source does not change the level. That year can be a later one. Growth rates are not
+  scaled, nor are the other World Bank series, which measure nearly the same: where both exist, they are closer to the
+  first series as they are. Only trade in goods is scaled, because it leaves out services.
+- **Trade:** in nearly all countries, trade in goods and services is 1 to 2.3 times trade in goods alone. A fallback
+  outside 0.5 to 3 times is left out, because then one of the two sources is wrong. An example is Liberia up to 1987,
+  with 2% of GDP in the balance of payments and 85% for goods alone.
 - **Gaps** take the last known earlier value. If a country has none, it gets that year's median over all countries
-  with a value. A later value is never used. A model that needs a covariate from before its first year stops with a
-  message.
+  with a value. A later value is never used. A model starts to learn in the first year after
+  all its covariates have begun, and stops with a message if that leaves no training year.
 - **Revised figures:** these are the figures published in December 2026, not the ones known in the year itself. The climate
   figures of a year come out in the middle of the next one.
 - **Former states:** in the religion, conflict and visa data, Serbia continues Yugoslavia and Russia the Soviet Union.
@@ -165,7 +173,7 @@ for a covariate by the name below. A dataset can have years from 1961 to 2026.
 | `shares_border` | 0 or 1 | CEPII Gravity 2022, without six pairs that do not touch on land; Kosovo by hand |
 | `common_official_language`, `common_spoken_language` | 0 or 1 | CEPII Gravity 2022; 13 small countries and territories use a related country, such as France for Monaco |
 | `colonial_tie` | 0 or 1, one ever ruled the other | CEPII GeoDist, then CEPII Gravity 2022 |
-| `visa_needed` | 0 or 1, by year | DEMIG VISA for 1990–2013, Passport Index for 2017–2026. 2014–2016 take the value of 2013 |
+| `visa_needed` | 0 or 1, by year | DEMIG VISA for 1973–2013, Passport Index for 2017–2026. 2014–2016 take the value of 2013 |
 | `migrant_stock` | persons born in the origin who live in the destination, by year | OECD; UN International Migrant Stock 2024 for the years before a destination reports to the OECD |
 | `people_closer` | persons who live closer to the origin than the destination does, by year | Computed from `population` and `distance_km` of all countries |
 | `people_closer_same_direction` | the same, but people count less the further they are from the direction of the destination | Computed likewise |
@@ -200,23 +208,26 @@ the median. The last two rows count pairs of these countries.
 | Population (all three), life expectancy, under-5 mortality, urban share | 100 | 100 | 100 | 100 | 100 | 100 | 100 | 100 |
 | Climate (all six) | 99–100 | 99–100 | 99–100 | 99–100 | 99–100 | 99–100 | 99–100 | 99–100 |
 | `gdp`, `gdp_per_capita` | 65 | 83 | 84 | 97 | 97 | 98 | 99 | 99 |
-| `gdp_growth` | 0 | 59 | 75 | 86 | 96 | 98 | 99 | 99 |
+| `gdp_growth` | 38 | 65 | 84 | 89 | 98 | 98 | 99 | 99 |
 | Religion (all six) | 55 | 69 | 79 | 82 | 96 | 98 | 99 | 99 |
-| `inflation` | 32 | 47 | 56 | 67 | 79 | 83 | 93 | 95 |
-| `trade_share` | 29 | 49 | 60 | 71 | 81 | 82 | 87 | 92 |
+| `inflation` | 32 | 62 | 77 | 88 | 97 | 98 | 99 | 99 |
+| `trade_share` | 54 | 66 | 75 | 86 | 94 | 95 | 97 | 98 |
 | `foreign_investment` | 0 | 54 | 72 | 80 | 92 | 94 | 96 | 98 |
 | `secondary_enrolment` | 0 | 19 | 74 | 81 | 85 | 92 | 97 | 99 |
 | `remittances_share` | 0 | 6 | 48 | 60 | 76 | 83 | 93 | 96 |
 | `conflict_deaths`, `armed_conflict`, `war` | 0 | 0 | 0 | 87 | 98 | 98 | 99 | 99 |
-| `labour_force`, `women_in_labour_force` | 0 | 0 | 0 | 92 | 92 | 92 | 92 | 92 |
-| `unemployment` | 0 | 0 | 0 | 0 | 92 | 92 | 92 | 92 |
-| `visa_needed` | 0 | 0 | 0 | 68 | 88 | 90 | 92 | 100 |
+| `labour_force`, `women_in_labour_force` | 24 | 56 | 71 | 97 | 98 | 98 | 98–99 | 99–100 |
+| `unemployment` | 1 | 11 | 33 | 58 | 97 | 97 | 99 | 99 |
+| `visa_needed` | 0 | 0 | 66 | 69 | 88 | 90 | 92 | 100 |
 | `migrant_stock` | 0 | 0 | 0 | 22 | 23 | 24 | 27 | 29 |
 
 - Distance, border, languages and colonial tie are known for all these pairs and do not change over time.
 - A pair without a migrant stock counts as 0. Most of these pairs have few or no migrants: the pairs with a stock hold
   86–90% of all migrants in the Beyer data from 1990 on.
-- Models that use unemployment need 1991 as their first year of covariates, so they cannot learn from flows before 1992.
+- Before 1990, unemployment and the labour force come from censuses and surveys. Many countries have one every few years,
+  and the last known value counts in between.
+- Models that use the migrant stock need 1990 as their first year of covariates, so they cannot learn from flows before
+  1991.
   These are `gravity_model`, `poisson_gravity`, `boosted_trees`, `random_forest_rich`, `ridge_rich` and
   `minakawa_mlp_rich`. The other models can start with the flows themselves, or with GDP in 1960.
 
