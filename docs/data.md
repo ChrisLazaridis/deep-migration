@@ -2,7 +2,8 @@
 
 ## Rules
 
-- **Flow:** the number of people who moved from the origin to the destination in one year. What the origin is depends
+- **Flow:** the number of people who moved from the origin to the destination in one year, or per year in a
+  [period of several years](#periods-of-several-years). What the origin is depends
   on the CSV, see [Flow data](#flow-data).
 - **Corridor:** one origin and one destination, in that order.
 - **No look-ahead:** to forecast year Y, a model sees flows and covariates up to year Y-1 only. It is trained on
@@ -42,6 +43,29 @@
 The rules are in [masks.py](../deep_migration/data/masks.py), [dataset.py](../deep_migration/data/dataset.py) and
 [scaling.py](../deep_migration/data/scaling.py).
 
+## Periods of several years
+
+A dataset can hold flows that each cover several years. The periods may differ in length. Everything else in this
+document applies to them too, with "period" in place of "year":
+
+- **Name:** a period is named by its first year. The last one ends with the last evaluation year.
+- **Flow:** always migrants per year, averaged over the period, so that a period of ten years and one of four can be
+  compared. If some years of a period were not reported, it is the average of the others. A CSV with one row per period
+  has to list everyone who moved in the whole period.
+- **Past flows** are those of the periods before. A model that uses five past flows needs five periods.
+- **Surges and declines** compare the migrants per year of a period with those of the period before.
+- **Covariates** describe the period before the one to forecast. How its years are summed up is fixed for each of
+  them, in [features.py](../deep_migration/data/features.py):
+
+| Covariates | Value for a period | Why |
+|---|---|---|
+| Population, density, `gdp`, `gdp_per_capita`, `labour_force`, `women_in_labour_force`, `urban_share`, `secondary_enrolment`, `life_expectancy`, `under5_mortality`, religion, `visa_needed`, `migrant_stock`, `people_closer` (both) | The last known one | They change slowly, and the newest value is the closest to the period to forecast |
+| `unemployment`, `trade_share`, `foreign_investment`, `remittances_share`, climate (all six), `conflict_deaths`, `armed_conflict`, `war` | The average of its years | They swing or happen from year to year, so that one year says little. `armed_conflict` and `war` become the share of years with one |
+| `inflation`, `gdp_growth`, `population_growth` | The constant yearly rate with the same total growth | Growth builds up from year to year. An average would let one year of extreme inflation stand for the whole period |
+| Distance, border, languages, colonial tie | The same in all periods | |
+
+A country with fewer than two values in a period gets its last known one, and the median of the period if it has none.
+
 ## Flow data
 
 `build-dataset` knows two files by their column names. Any other CSV needs the columns `origin`, `destination`, `year`
@@ -63,6 +87,14 @@ The covariate `migrant_stock` uses the UN stocks that the estimates are also mad
 
 Cite: Beyer, Schewe, Abel, Warner and Campo (2026), Annual Migration Flow Estimates by Sex between all Countries since
 1960, Scientific Data 13, 1389, [doi.org/10.1038/s41597-026-07983-w](https://doi.org/10.1038/s41597-026-07983-w).
+
+**In periods:** the authors first estimate the average flow between two dates with migrant stocks: 1960, 1970, 1980,
+1990, from then on every five years up to 2020, and 2024. Only then do they spread it over the years, and only
+the yearly flows are published. With `--period-starts`, `build-dataset` averages these over the periods again, which
+undoes most of the spreading. The stocks are those of the middle of a year, so these periods run from the middle of a
+year to the middle of another. The one named 1990 is from mid-1990 to mid-1995: the years 1990 and 1995 count half each.
+The one named 2020 ends in mid-2024. The flow of a period depends mostly on the stocks at its two ends, so there is much
+less look-ahead than in the yearly flows.
 
 ## What each model is fed
 

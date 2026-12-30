@@ -1,11 +1,14 @@
 """Checks that a CSV becomes a dataset with the right rows."""
 
+import numpy as np
 import polars as pl
 import pytest
 
 from deep_migration.data import builder
 from deep_migration.data import dataset
+from deep_migration.data import features
 from deep_migration.data import former_states
+from deep_migration.data.gravity import store
 from deep_migration.models import rules
 
 
@@ -55,11 +58,59 @@ def test_dataset(flows_csv):
     assert inputs.std(axis=0) == pytest.approx([1, 1])
 
 
+class OneRulePerKind(rules.Persistence):
+    """A model with one covariate for each way of summing up a period."""
+
+    country_features = ("population", "unemployment", "inflation")
+    scaled_inputs = False
+
+
+def test_periods(flows_csv):
+    """Build a dataset with periods of different length from yearly rows, and from one row per period."""
+    split = dataset.YearSplit((1995, 2005), (2006, 2007), (2008, 2010), (1995, 1998, 2000, 2006, 2008))
+    data = builder.build_dataset(flows_csv, "periods", split)
+    assert data.split.evaluation_years == (2008,)
+
+    # A flow is the average over the years of its period.
+    yearly = builder.read_table(flows_csv)
+    average = corridor(yearly, "IND", "DEU").filter(pl.col("year").is_between(2000, 2005))["flow"].mean()
+    assert corridor(data.flows, "IND", "DEU").filter(year=2000)["flow"].item() == pytest.approx(average)
+
+    # The same flows come from one row per period with everyone who moved in it. Its years show the periods.
+    starts, lengths = [1995, 1998, 2000, 2006, 2008], [3, 2, 6, 2, 3]
+    start = pl.col("year").replace_strict(range(1995, 2011), np.repeat(starts, lengths))  # [years]
+    length = pl.col("year").replace_strict(starts, lengths)
+    totals = yearly.group_by("origin", "destination", start).agg(pl.col("flow").mean())
+    totals = totals.with_columns(inflow=pl.col("flow") * length).drop("flow")
+    totals.write_csv("totals.csv")
+    no_periods = dataset.YearSplit((1995, 2005), (2006, 2007), (2008, 2010))
+    from_totals = builder.build_dataset("totals.csv", "totals", no_periods)
+    assert from_totals.split == split
+    assert from_totals.flows["flow"].to_numpy() == pytest.approx(data.flows["flow"].to_numpy(), nan_ok=True)
+
+    # A row describes the period before it: here the years 2000 to 2005.
+    row = corridor(data.forecast_rows(OneRulePerKind, 2006), "IND", "DEU").row(0, named=True)
+    known = store.country_features(list(OneRulePerKind.country_features))
+    known = known.filter(pl.col("country") == "IND", pl.col("year").is_between(2000, 2005)).sort("year")
+    assert row["origin_population"] == known["population"][-1]
+    assert row["origin_unemployment"] == pytest.approx(known["unemployment"].mean())
+    growth = np.prod(1 + known["inflation"].to_numpy() / 100)  # scalar, over [6]
+    assert row["origin_inflation"] == pytest.approx((growth ** (1 / 6) - 1) * 100)
+    assert row["previous_flow_1"] == corridor(data.flows, "IND", "DEU").filter(year=2000)["flow"].item()
+
+    # Every country covariate has a rule.
+    assert set(features.PERIOD_RULES) == set(pl.read_parquet(store.TABLES / "country_year.parquet")["feature"])
+
+
 def test_beyer_file(tmp_path):
     """Read the file of Beyer et al., which has one row per sex."""
     path = tmp_path / "beyer.csv"
-    path.write_text("Origin,Destination,Sex,Year,Flow_estimate\nALB,DEU,female,2000,1.5\nALB,DEU,male,2000,1.5\n")
-    assert builder.read_table(path).rows() == [("ALB", "DEU", 2000, 3.0)]
+    rows = "ALB,DEU,female,2000,1.5\nALB,DEU,male,2000,1.5\nALB,DEU,female,2001,2\nALB,DEU,male,2001,3\n"
+    path.write_text("Origin,Destination,Sex,Year,Flow_estimate\n" + rows)
+    assert sorted(builder.read_table(path).rows()) == [("ALB", "DEU", 2000, 3.0), ("ALB", "DEU", 2001, 5.0)]
+
+    # For periods a year runs from its middle to the middle of the next one, so the last year has no flow.
+    assert builder.read_table(path, mid_year=True).rows() == [("ALB", "DEU", 2000, 4.0)]
 
 
 def test_former_states():

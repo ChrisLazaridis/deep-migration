@@ -29,6 +29,18 @@ uv run deep-migration build-dataset flows.csv --name oecd \
 Migrants filed under a former state, such as Yugoslavia, are split over the present countries. Add
 `--no-split-former-states` to leave them out instead. See the rules in [docs/data.md](docs/data.md).
 
+A flow can also cover several years. If the years in the CSV are more than one year apart, each is read as the first
+year of a period, and its inflow as everyone who moved until the next one. Yearly flows are averaged over periods if
+you list their first years. The periods may differ in length:
+
+```bash
+uv run deep-migration build-dataset annual_flow_estimates_v1.0.csv --name beyer_periods \
+    --train 1960-2014 --validation 2015-2019 --evaluation 2020-2023 \
+    --period-starts 1960,1970,1980,1990,1995,2000,2005,2010,2015,2020
+```
+
+With such a dataset, read "period" for "year" in the steps below. Flows and forecasts are then migrants per year.
+
 **2. Tune the models.** This finds the settings of the models that have any, on the validation years. Leave out `--model`
 to tune all of them.
 If the search is interrupted, run the command again and it continues. To start over, delete the model's folder in

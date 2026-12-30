@@ -1,6 +1,7 @@
 """A dataset: reported flows, a split by years, and a corridor mask."""
 
 import dataclasses
+import itertools
 import json
 
 import polars as pl
@@ -13,29 +14,60 @@ CORRIDOR = ["origin", "destination"]
 
 @dataclasses.dataclass(frozen=True)
 class YearSplit:
-    """The years used for training, validation and evaluation, as (first, last) pairs."""
+    """The years used for training, validation and evaluation, as (first, last) pairs.
+
+    A flow covers one year, or a period of several years that is named by its first year.
+
+    Attributes:
+        train: First and last training year.
+        validation: First and last validation year. It follows the training years without a gap.
+        evaluation: First and last evaluation year. It follows the validation years without a gap.
+        period_starts: The first year of every period, increasing, from the first training year on.
+            The first validation and evaluation years are among them, and the last period ends with
+            the last evaluation year. Empty if every year is its own period.
+    """
 
     train: tuple[int, int]
     validation: tuple[int, int]
     evaluation: tuple[int, int]
+    period_starts: tuple[int, ...] = ()
 
     def __post_init__(self):
-        """Check that the three periods follow each other without gaps."""
-        periods = (self.train, self.validation, self.evaluation)
-        ordered = all(first <= last for first, last in periods)
+        """Check that the three parts follow each other without gaps and that the periods fit them.
+
+        Raises:
+            ValueError: If the years do not follow each other, or the period starts do not fit them.
+        """
+        parts = (self.train, self.validation, self.evaluation)
+        ordered = all(first <= last for first, last in parts)
         adjacent = self.train[1] + 1 == self.validation[0] and self.validation[1] + 1 == self.evaluation[0]
         if not (ordered and adjacent):
-            raise ValueError(f"The training, validation and evaluation years must follow each other: {periods}.")
+            raise ValueError(f"The training, validation and evaluation years must follow each other: {parts}.")
+        starts = self.period_starts
+        if not starts:
+            return
+        increasing = all(earlier < later for earlier, later in itertools.pairwise(starts))
+        inside = starts[0] == self.train[0] and starts[-1] <= self.evaluation[1]
+        if not (increasing and inside and {self.validation[0], self.evaluation[0]} <= set(starts)):
+            raise ValueError(
+                f"The periods must start in increasing years, the first in {self.train[0]}, none after "
+                f"{self.evaluation[1]}, and one each in {self.validation[0]} and {self.evaluation[0]}: {starts}."
+            )
+
+    @property
+    def years(self):
+        """Return the first year of every period, from the first training year on, as a tuple."""
+        return self.period_starts or tuple(range(self.train[0], self.evaluation[1] + 1))
 
     @property
     def validation_years(self):
-        """Return the validation years as a range."""
-        return range(self.validation[0], self.validation[1] + 1)
+        """Return the first years of the validation periods as a tuple."""
+        return tuple(year for year in self.years if self.validation[0] <= year <= self.validation[1])
 
     @property
     def evaluation_years(self):
-        """Return the evaluation years as a range."""
-        return range(self.evaluation[0], self.evaluation[1] + 1)
+        """Return the first years of the evaluation periods as a tuple."""
+        return tuple(year for year in self.years if self.evaluation[0] <= year <= self.evaluation[1])
 
 
 class Dataset:
@@ -44,8 +76,9 @@ class Dataset:
     Attributes:
         name: Name of the dataset and of its folder.
         split: The `YearSplit`.
-        flows: Table with `origin`, `destination`, `year` and `flow`. An empty flow was listed in the
-            source without a number.
+        flows: Table with `origin`, `destination`, `year` and `flow`. `year` is the first year of a
+            period, and `flow` the migrants per year, averaged over that period. An empty flow was
+            listed in the source without a number.
         mask: Table with the `origin` and `destination` of the active corridors.
         countries: All countries that occur as an origin or a destination.
     """
@@ -80,13 +113,14 @@ class Dataset:
         return folder
 
     def _build_panel(self):
-        """Return one row per active corridor and year, sorted by corridor and year.
+        """Return one row per active corridor and period, sorted by corridor and year.
 
         `known_flow` is the flow as models see it in later years: the last reported one, or 0 if
         none was ever reported.
         """
-        years = pl.DataFrame({"year": range(self.flows["year"].min(), self.flows["year"].max() + 1)})
-        years = years.cast(self.flows.schema["year"])
+        # Flows from before the split stay, so that a gap at its start is filled with an earlier flow.
+        years = sorted({*self.split.years, *self.flows["year"].unique()})
+        years = pl.DataFrame({"year": years}).cast(self.flows.schema["year"])
         panel = self.mask.join(years, how="cross").join(self.flows, on=[*CORRIDOR, "year"], how="left")
         panel = panel.sort(*CORRIDOR, "year")
         previous_reported = pl.col("flow").shift(1).is_not_null().over(CORRIDOR)
@@ -128,6 +162,9 @@ class Dataset:
     def _with_inputs(self, model, forecast_year):
         """Return the active corridors with their inputs, for the years a model trains on and the forecast year.
 
+        The first of these years has `history_years` periods before it, and all covariates of the
+        model reach back to the year before it.
+
         Args:
             model: A model or model class. Its attributes say which inputs it uses, and whether
                 they are scaled.
@@ -140,12 +177,16 @@ class Dataset:
         Raises:
             ValueError: If the training period leaves the model no year to train on.
         """
-        first_year = self.split.train[0] + model.history_years
-        if first_year >= forecast_year:
-            raise ValueError(f"The training period is too short: '{model.name}' has no year to train on.")
+        covered = features.first_row_year(model.pair_features, model.country_features)
+        years = [year for year in self.split.years[model.history_years :] if year >= covered]
+        if not years or years[0] >= forecast_year:
+            raise ValueError(
+                f"The training period is too short: '{model.name}' has no year to train on. "
+                "Its flows or covariates start too late."
+            )
         rows = self._with_history(model.history_years)
-        rows = rows.filter(pl.col("year").is_between(first_year, forecast_year)).sort("year", *CORRIDOR)
-        rows = features.add_covariates(rows, model.pair_features, model.country_features)
+        rows = rows.filter(pl.col("year").is_between(years[0], forecast_year)).sort("year", *CORRIDOR)
+        rows = features.add_covariates(rows, model.pair_features, model.country_features, self.split.years)
         if model.scaled_inputs:
             rows = scaling.scale_inputs(rows, model, forecast_year)
         return rows

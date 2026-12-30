@@ -155,7 +155,7 @@ def years_panel(per_year, metric, colours, reference):
 
     # 3. Draw the grey lines first
     encoding = {
-        "x": alt.X("year:O", title="Year", axis=alt.Axis(labelAngle=0)),
+        "x": alt.X("year:O", title="Year, or first year of a period", axis=alt.Axis(labelAngle=0)),
         "y": alt.Y("mean:Q", title=None, scale=scale),
         "color": alt.Color(
             "label:N",
@@ -228,7 +228,7 @@ def importance_chart(importance):
         subtitle=[
             "Bar: how far the input moves the forecast change in log(1 + flow),",
             f"up or down, on average over corridors and years. The {len(rows)} largest inputs.",
-            "past_flows: the flows of the five years before, counted together.",
+            "past_flows: the five flows before, counted together.",
         ],
     )
     return (bars + texts).properties(title=title, width=500, height=alt.Step(20))

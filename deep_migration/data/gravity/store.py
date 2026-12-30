@@ -40,6 +40,22 @@ def covered_years():
     return years.min(), years.max()
 
 
+def first_year(name):
+    """Return the first year with values of a country covariate or of a yearly corridor covariate.
+
+    Args:
+        name: Name of the covariate.
+
+    Returns:
+        The year, as an int.
+
+    Raises:
+        ValueError: If `name` is not in `YEARLY_PAIR_FEATURES` and is not a country covariate.
+    """
+    table = yearly_pair_feature(name) if name in YEARLY_PAIR_FEATURES else country_features([name])
+    return table["year"].min()
+
+
 def country_features(names):
     """Return country covariates in one column each.
 

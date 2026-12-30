@@ -33,6 +33,14 @@ def parse_years(text):
     return int(first), int(last)
 
 
+def parse_period_starts(text):
+    """Turn "1960,1970,1980" into (1960, 1970, 1980)."""
+    years = [year.strip() for year in text.split(",")]
+    if not all(year.isdigit() for year in years):
+        raise typer.BadParameter(f"'{text}' is not a list of years. Write it like 1960,1970,1980.")
+    return tuple(int(year) for year in years)
+
+
 DatasetName = typing.Annotated[str, typer.Option("--dataset", help="Name of a dataset made with build-dataset.")]
 Device = typing.Annotated[
     str | None, typer.Option(help="Where to compute, such as cpu or cuda:0. Default: the GPU if there is one.")
@@ -79,7 +87,7 @@ def show_progress():
 @app.command()
 def build_dataset(
     csv_path: typing.Annotated[
-        pathlib.Path, typer.Argument(help="CSV with yearly flows.", exists=True, dir_okay=False)
+        pathlib.Path, typer.Argument(help="CSV with flows.", exists=True, dir_okay=False)
     ],
     name: typing.Annotated[str, typer.Option(help="Name of the new dataset.")],
     train: typing.Annotated[str, typer.Option(help="Training years, such as 1995-2015.")],
@@ -88,12 +96,19 @@ def build_dataset(
     split_former_states: typing.Annotated[
         bool, typer.Option(help="Split migrants of former states over present countries, or leave them out.")
     ] = True,
+    period_starts: typing.Annotated[
+        str | None,
+        typer.Option(help="First years of the periods, if a flow should cover several years, such as 1995,2000,2005."),
+    ] = None,
 ):
-    """Turn a CSV with yearly flows into a dataset.
+    """Turn a CSV with flows into a dataset.
 
     The CSV has the columns origin, destination, year and inflow, or it is an OECD export or the file of Beyer et al.
+    A CSV whose years are more than one year apart is read as periods: year is then the first year of a period,
+    and inflow counts everyone who moved in the whole period.
     """
-    split = dataset.YearSplit(parse_years(train), parse_years(validation), parse_years(evaluation))
+    starts = parse_period_starts(period_starts) if period_starts else ()
+    split = dataset.YearSplit(parse_years(train), parse_years(validation), parse_years(evaluation), starts)
     new = builder.build_dataset(csv_path, name, split, split_former_states)
     typer.echo(f"Saved '{name}' in {registry.dataset_folder(name)}.")
     typer.echo(f"{len(new.countries)} countries, {len(new.flows)} rows, {len(new.mask)} active corridors.")

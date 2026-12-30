@@ -34,6 +34,9 @@ forecasting. These rules apply to all new code. The old code is never a model fo
 - Money is inflation-adjusted (constant US$) or a share of GDP. Never feed a model current-US$ values.
 - Train, validation and evaluation splits are always by year. Features for year Y use data up to Y-1 only.
 - A dataset is one CSV plus one named year split. Another split is another dataset.
+- A flow may cover a period of several years, also of unequal length. Flows are always migrants per year. How a
+  covariate is summed up over a period is hard-coded once, for every dataset. A new country covariate needs a rule in
+  `PERIOD_RULES`. Corridor covariates take the last known value.
 - Corridor masks are built when the dataset is built, from training years only, never from evaluation years.
   They are saved with the dataset and applied in both training and evaluation. Their rules are documented.
 - Never exclude a country by name. A corridor is left out only because a documented mask rule says so.

@@ -37,12 +37,13 @@ def is_decline(flow, previous_flow):
 
 
 class MigrationModel(abc.ABC):
-    """Forecasts how many people move from each origin to each destination in a year.
+    """Forecasts how many people move from each origin to each destination per year.
 
-    A model receives Polars tables with one row per corridor and year. The columns are
-    `origin`, `destination`, `year`, `previous_flow_1` (the year before) up to
+    A model receives Polars tables with one row per corridor and period. A period is one year, or
+    several years in a dataset of periods, and `year` is its first one. Flows are migrants per year.
+    The columns are `origin`, `destination`, `year`, `previous_flow_1` (the period before) up to
     `previous_flow_<history_years>`, the `pair_features`, and every country feature twice, as
-    `origin_<feature>` and `destination_<feature>`. All covariates are from the year before.
+    `origin_<feature>` and `destination_<feature>`. All covariates describe the period before.
 
     If `scaled_inputs` is true, the covariates arrive scaled: mean 0 and standard deviation 1 over all
     active corridors in the years the model trains on. The past flows then arrive twice: in migrants,
@@ -54,7 +55,7 @@ class MigrationModel(abc.ABC):
 
     Attributes:
         name: Set by `registry.register_model`.
-        history_years: How many past flows each row carries.
+        history_years: How many past flows each row carries, one per period.
         pair_features: Names of the covariates that describe a corridor.
         country_features: Names of the covariates that describe a country.
         scaled_inputs: False if the model wants its inputs unscaled, as described above.
