@@ -55,6 +55,13 @@ def test_dataset(flows_csv):
     assert inputs.std(axis=0) == pytest.approx([1, 1])
 
 
+def test_beyer_file(tmp_path):
+    """Read the file of Beyer et al., which has one row per sex."""
+    path = tmp_path / "beyer.csv"
+    path.write_text("Origin,Destination,Sex,Year,Flow_estimate\nALB,DEU,female,2000,1.5\nALB,DEU,male,2000,1.5\n")
+    assert builder.read_table(path).rows() == [("ALB", "DEU", 2000, 3.0)]
+
+
 def test_former_states():
     """Split Czechoslovakia in the proportions of the nearest years, without counting anyone twice."""
     rows = [

@@ -91,7 +91,7 @@ def build_dataset(
 ):
     """Turn a CSV with yearly flows into a dataset.
 
-    The CSV has the columns origin, destination, year and inflow, or it is an OECD export.
+    The CSV has the columns origin, destination, year and inflow, or it is an OECD export or the file of Beyer et al.
     """
     split = dataset.YearSplit(parse_years(train), parse_years(validation), parse_years(evaluation))
     new = builder.build_dataset(csv_path, name, split, split_former_states)

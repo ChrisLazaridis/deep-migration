@@ -18,7 +18,8 @@ uv sync --extra cuda    # server with an NVIDIA GPU
 ## Use
 
 **1. Make a dataset.** The CSV has the columns `origin`, `destination` (ISO3 codes), `year` and `inflow`, or it
-is an export of the OECD migration database. A dataset is one CSV with one split by years.
+is an export of the OECD migration database or the file of [Beyer et al.](docs/data.md#flow-data) A dataset is one CSV
+with one split by years.
 
 ```bash
 uv run deep-migration build-dataset flows.csv --name oecd \

@@ -2,7 +2,8 @@
 
 ## Rules
 
-- **Flow:** the number of citizens of the origin who moved to the destination in one year.
+- **Flow:** the number of people who moved from the origin to the destination in one year. What the origin is depends
+  on the CSV, see [Flow data](#flow-data).
 - **Corridor:** one origin and one destination, in that order.
 - **No look-ahead:** to forecast year Y, a model sees flows and covariates up to year Y-1 only. It is trained on
   all years up to Y-1. A model that uses the last 5 years of flows starts 5 years after the first training year.
@@ -40,6 +41,28 @@
 
 The rules are in [masks.py](../deep_migration/data/masks.py), [dataset.py](../deep_migration/data/dataset.py) and
 [scaling.py](../deep_migration/data/scaling.py).
+
+## Flow data
+
+`build-dataset` knows two files by their column names. Any other CSV needs the columns `origin`, `destination`, `year`
+and `inflow`.
+
+| | OECD | Beyer et al. |
+|---|---|---|
+| File | Export of the International Migration Database | `annual_flow_estimates_v1.0.csv` |
+| What a flow is | Citizens of the origin who moved to the destination, as the destination reported it | People who moved from one country to the other, as a model estimated it. The two sexes are added up |
+| Years | 1995–2023 | 1960–2024 |
+| Coverage | Only destinations that report, with gaps | All pairs of 194 countries, without gaps |
+| A flow of 0 | The destination reported nobody | No sign of migration in the migrant stocks |
+
+**Look-ahead in the Beyer data:** its yearly flows are estimated from migrant stocks, which are known every ten years up
+to 1990 and every four or five years after that. The years between are filled in with yearly net migration. So a flow
+also contains information from later years: the one from Ukraine to Germany rises from 2018 on, years before the
+war of 2022. A model that forecasts these flows well has not shown that it could have forecast them at the time.
+The covariate `migrant_stock` uses the UN stocks that the estimates are also made from, which makes this stronger.
+
+Cite: Beyer, Schewe, Abel, Warner and Campo (2026), Annual Migration Flow Estimates by Sex between all Countries since
+1960, Scientific Data 13, 1389, [doi.org/10.1038/s41597-026-07983-w](https://doi.org/10.1038/s41597-026-07983-w).
 
 ## What each model is fed
 
@@ -134,6 +157,36 @@ seen from the origin (Kluge et al. 2022). An unknown distance counts as the medi
 **Gaps:** like country covariates, yearly ones take the last known earlier value, then the median of that year. A
 migrant stock that was never reported is 0. A corridor without a known distance gets the median over all corridors for
 every fixed covariate.
+
+## How far back the covariates go
+
+The share of the 194 countries of the Beyer data that have a value in that year or an earlier one, in %. All others get
+the median. The last two rows count pairs of these countries.
+
+| Covariate | 1960 | 1970 | 1980 | 1990 | 1995 | 2000 | 2010 | 2020 |
+|---|---|---|---|---|---|---|---|---|
+| Population (all three), life expectancy, under-5 mortality, urban share | 100 | 100 | 100 | 100 | 100 | 100 | 100 | 100 |
+| Climate (all six) | 99–100 | 99–100 | 99–100 | 99–100 | 99–100 | 99–100 | 99–100 | 99–100 |
+| `gdp`, `gdp_per_capita` | 65 | 83 | 84 | 97 | 97 | 98 | 99 | 99 |
+| `gdp_growth` | 0 | 59 | 75 | 86 | 96 | 98 | 99 | 99 |
+| Religion (all six) | 55 | 69 | 79 | 82 | 96 | 98 | 99 | 99 |
+| `inflation` | 32 | 47 | 56 | 67 | 79 | 83 | 93 | 95 |
+| `trade_share` | 29 | 49 | 60 | 71 | 81 | 82 | 87 | 92 |
+| `foreign_investment` | 0 | 54 | 72 | 80 | 92 | 94 | 96 | 98 |
+| `secondary_enrolment` | 0 | 19 | 74 | 81 | 85 | 92 | 97 | 99 |
+| `remittances_share` | 0 | 6 | 48 | 60 | 76 | 83 | 93 | 96 |
+| `conflict_deaths`, `armed_conflict`, `war` | 0 | 0 | 0 | 87 | 98 | 98 | 99 | 99 |
+| `labour_force`, `women_in_labour_force` | 0 | 0 | 0 | 92 | 92 | 92 | 92 | 92 |
+| `unemployment` | 0 | 0 | 0 | 0 | 92 | 92 | 92 | 92 |
+| `visa_needed` | 0 | 0 | 0 | 68 | 88 | 90 | 92 | 100 |
+| `migrant_stock` | 0 | 0 | 0 | 22 | 23 | 24 | 27 | 29 |
+
+- Distance, border, languages and colonial tie are known for all these pairs and do not change over time.
+- A pair without a migrant stock counts as 0. Most of these pairs have few or no migrants: the pairs with a stock hold
+  86–90% of all migrants in the Beyer data from 1990 on.
+- Models that use unemployment need 1991 as their first year of covariates, so they cannot learn from flows before 1992.
+  These are `gravity_model`, `poisson_gravity`, `boosted_trees`, `random_forest_rich`, `ridge_rich` and
+  `minakawa_mlp_rich`. The other models can start with the flows themselves, or with GDP in 1960.
 
 ## Credits and licences
 
