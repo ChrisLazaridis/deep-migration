@@ -83,7 +83,8 @@ and `inflow`.
 to 1990 and every four or five years after that. The years between are filled in with yearly net migration. So a flow
 also contains information from later years: the one from Ukraine to Germany rises from 2018 on, years before the
 war of 2022. A model that forecasts these flows well has not shown that it could have forecast them at the time.
-The covariate `migrant_stock` uses the UN stocks that the estimates are also made from, which makes this stronger.
+From 1990 on, the covariate `migrant_stock` uses the UN stocks that the estimates are also made from, which makes this
+stronger.
 
 Cite: Beyer, Schewe, Abel, Warner and Campo (2026), Annual Migration Flow Estimates by Sex between all Countries since
 1960, Scientific Data 13, 1389, [doi.org/10.1038/s41597-026-07983-w](https://doi.org/10.1038/s41597-026-07983-w).
@@ -174,7 +175,7 @@ for a covariate by the name below. A dataset can have years from 1961 to 2026.
 | `common_official_language`, `common_spoken_language` | 0 or 1 | CEPII Gravity 2022; 13 small countries and territories use a related country, such as France for Monaco |
 | `colonial_tie` | 0 or 1, one ever ruled the other | CEPII GeoDist, then CEPII Gravity 2022 |
 | `visa_needed` | 0 or 1, by year | DEMIG VISA for 1973–2013, Passport Index for 2017–2026. 2014–2016 take the value of 2013 |
-| `migrant_stock` | persons born in the origin who live in the destination, by year | OECD; UN International Migrant Stock 2024 for the years before a destination reports to the OECD |
+| `migrant_stock` | persons born in the origin who live in the destination, by year | OECD; UN International Migrant Stock 2024 for the years before a destination reports to the OECD; World Bank Global Bilateral Migration Database (1960, 1970, 1980, 1990 and 2000) for the years before a pair's first number in those two |
 | `people_closer` | persons who live closer to the origin than the destination does, by year | Computed from `population` and `distance_km` of all countries |
 | `people_closer_same_direction` | the same, but people count less the further they are from the direction of the destination | Computed likewise |
 
@@ -182,9 +183,19 @@ for a covariate by the name below. A dataset can have years from 1961 to 2026.
 needed means visa-free or a visa on arrival. Entry bans during the pandemic count as no admission, which raises the
 share in 2021. In 2017 the source does not show electronic authorisations, so those count as visa-free that year.
 
-**Migrant stock:** Japan, South Korea, Colombia and Costa Rica do not report to the OECD, so they always use the UN. It
-has a number every five years, and each is used from its own year on. For some countries, such as Japan, the UN counts
+**Migrant stock:** Japan, South Korea, Colombia and Costa Rica do not report to the OECD, so for them the UN comes first.
+It has a number every five years, and each is used from its own year on. For some countries, such as Japan, the UN counts
 foreign citizens instead of people born abroad.
+
+The UN and the OECD leave out many pairs. These have the World Bank numbers up to 2000, and keep the last one in later
+years. For pairs that the UN or the OECD lists only after 2000, the World Bank number of 2000 is much closer to the
+first one listed than 0 is.
+
+The World Bank numbers are not scaled to the UN. In some countries that had many refugees in 1990, such as Iran and
+Jordan, the UN number of that year is more than five times as high. A scale would carry this difference back to 1960. A
+change of source can therefore change the level, mostly between 1980 and 1990. The World Bank has one number for Serbia,
+Montenegro and Kosovo together, which counts for Serbia, and one for both Sudans, which counts for Sudan. It has none for
+Montenegro, Kosovo, South Sudan, Curaçao, Sint Maarten and Bonaire.
 
 The hand-made choices are listed at the top of [pairs.py](../deep_migration/data/gravity/pairs.py) and
 [visa.py](../deep_migration/data/gravity/visa.py). Twelve small territories have no known distance.
@@ -201,7 +212,7 @@ every fixed covariate.
 ## How far back the covariates go
 
 The share of the 194 countries of the Beyer data that have a value in that year or an earlier one, in %. All others get
-the median. The last two rows count pairs of these countries.
+the median, or 0 for `migrant_stock`. The last two rows count pairs of these countries.
 
 | Covariate | 1960 | 1970 | 1980 | 1990 | 1995 | 2000 | 2010 | 2020 |
 |---|---|---|---|---|---|---|---|---|
@@ -219,17 +230,16 @@ the median. The last two rows count pairs of these countries.
 | `labour_force`, `women_in_labour_force` | 24 | 56 | 71 | 97 | 98 | 98 | 98–99 | 99–100 |
 | `unemployment` | 1 | 11 | 33 | 58 | 97 | 97 | 99 | 99 |
 | `visa_needed` | 0 | 0 | 66 | 69 | 88 | 90 | 92 | 100 |
-| `migrant_stock` | 0 | 0 | 0 | 22 | 23 | 24 | 27 | 29 |
+| `migrant_stock` | 98 | 98 | 98 | 98 | 98 | 98 | 98 | 98 |
 
 - Distance, border, languages and colonial tie are known for all these pairs and do not change over time.
-- A pair without a migrant stock counts as 0. Most of these pairs have few or no migrants: the pairs with a stock hold
-  86–90% of all migrants in the Beyer data from 1990 on.
+- Many of the migrant stocks are 0. The last known one is above 0 for 38% of the pairs in 1960 and for 55% in 2020. These
+  pairs hold 92% and 98% of all migrants in the Beyer data of that year.
 - Before 1990, unemployment and the labour force come from censuses and surveys. Many countries have one every few years,
   and the last known value counts in between.
-- Models that use the migrant stock need 1990 as their first year of covariates, so they cannot learn from flows before
-  1991.
-  These are `gravity_model`, `poisson_gravity`, `boosted_trees`, `random_forest_rich`, `ridge_rich` and
-  `minakawa_mlp_rich`. The other models can start with the flows themselves, or with GDP in 1960.
+- `boosted_trees`, `random_forest_rich`, `ridge_rich` and `minakawa_mlp_rich` use the conflict data, which start in 1989,
+  so they cannot learn from flows before 1990. `gravity_model` and `poisson_gravity` can start with flows of 1961. The
+  other models can start with the flows themselves, or with GDP in 1960.
 
 ## Credits and licences
 
@@ -241,6 +251,7 @@ stay under the terms of their sources, not under the licence of the code.
 | [World Bank](https://datatopics.worldbank.org/world-development-indicators/) | World Bank (2026), World Development Indicators | CC BY 4.0 |
 | [UN Population Division](https://population.un.org/wpp/) | United Nations (2024), World Population Prospects 2024 | CC BY 3.0 IGO |
 | [UN Population Division](https://www.un.org/development/desa/pd/content/international-migrant-stock) | United Nations (2024), International Migrant Stock 2024 | CC BY 3.0 IGO |
+| [World Bank Global Bilateral Migration Database](https://datacatalog.worldbank.org/search/dataset/0039577) | Özden, Parsons, Schiff and Walmsley (2011), Where on Earth is Everybody? The Evolution of Global Bilateral Migration 1960–2000, World Bank Economic Review 25(1) | CC BY 4.0 |
 | [OECD](https://data-explorer.oecd.org/) | OECD, International Migration Database | [OECD terms](https://www.oecd.org/en/about/terms-conditions.html), by default CC BY 4.0 |
 | [Penn World Table 11.0](https://www.rug.nl/ggdc/productivity/pwt/) | Feenstra, Inklaar and Timmer (2015), The Next Generation of the Penn World Table, American Economic Review 105(10) | CC BY 4.0 |
 | [UCDP](https://ucdp.uu.se/downloads/) | Uppsala Conflict Data Program, Organized Violence dataset 26.1 | CC BY 4.0 |

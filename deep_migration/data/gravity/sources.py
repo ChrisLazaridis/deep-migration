@@ -107,6 +107,11 @@ SOURCES = {
         file="undesa_pd_2024_ims_stock_by_sex_destination_and_origin.xlsx",
         page="https://www.un.org/development/desa/pd/content/international-migrant-stock",
     ),
+    # Export it with all countries, all years and the total of both sexes.
+    "world_bank_stock": Source(
+        file="P_Data_Extract_From_Global_Bilateral_Migration.zip",
+        page="https://databank.worldbank.org/source/global-bilateral-migration",
+    ),
 }
 
 
