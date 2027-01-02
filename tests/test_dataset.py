@@ -51,6 +51,13 @@ def test_dataset(flows_csv):
     flows = corridor(data.flows, "IND", "DEU")
     assert row["previous_flow_1"] == flows.filter(year=2007)["flow"].item()
 
+    # A model with five past flows learns from the sixth year on, or from the first training year if earlier flows exist.
+    later = builder.build_dataset(flows_csv, "later", dataset.YearSplit((2001, 2005), (2006, 2007), (2008, 2010)))
+    assert data.training_rows(rules.RollingMean, 2008)["year"].min() == 2000
+    first = later.training_rows(rules.RollingMean, 2008).filter(year=2001)
+    assert corridor(first, "IND", "DEU")["previous_flow_5"].item() == flows.filter(year=1996)["flow"].item()
+    assert later.training_rows(WithCovariates, 2008)["year"].min() == 2001
+
     # Inputs are scaled over all corridors in the training years. The graph models see all of them.
     WithCovariates.include_unreported = True
     inputs = data.training_rows(WithCovariates, 2008).select("scaled_previous_flow_1", "distance_km").to_numpy()

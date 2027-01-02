@@ -7,7 +7,9 @@
   on the CSV, see [Flow data](#flow-data).
 - **Corridor:** one origin and one destination, in that order.
 - **No look-ahead:** to forecast year Y, a model sees flows and covariates up to year Y-1 only. It is trained on
-  all years up to Y-1. A model that uses the last 5 years of flows starts 5 years after the first training year.
+  all years up to Y-1. A model that uses the last 5 years of flows needs 5 years before the first one it learns
+  from. They may lie before the training years if the file has them. The file of Beyer et al. does. The OECD file
+  does not, so there such a model starts 5 years after the first training year.
 - **Split:** training, validation and evaluation are periods of years. Tuning uses the validation years, the
   comparison uses the evaluation years.
 - **Active corridors (the mask):** corridors with at least one reported flow above zero in the training years. Only

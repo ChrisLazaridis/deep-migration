@@ -81,6 +81,8 @@ class Dataset:
             listed in the source without a number.
         mask: Table with the `origin` and `destination` of the active corridors.
         countries: All countries that occur as an origin or a destination.
+        periods: The first year of every period with flows, without gaps. Yearly flows from before the
+            split are included, because they are the past flows of the first training years.
     """
 
     def __init__(self, name, split, flows, mask):
@@ -90,6 +92,7 @@ class Dataset:
         self.flows = flows
         self.mask = mask
         self.countries = pl.concat([flows["origin"], flows["destination"]]).unique().sort().to_list()
+        self.periods = self._find_periods()
         self._panel = self._build_panel()
 
     @classmethod
@@ -111,6 +114,15 @@ class Dataset:
         self.mask.write_parquet(folder / "mask.parquet")
         (folder / "split.json").write_text(json.dumps(dataclasses.asdict(self.split), indent=2) + "\n")
         return folder
+
+    def _find_periods(self):
+        """Return the years of the split, and in yearly data also those before it, back to the first gap."""
+        if self.split.period_starts:
+            return self.split.years
+        known = set(self.flows["year"])
+        gaps = [year for year in range(min(known), self.split.train[0]) if year not in known]
+        first = max(gaps) + 1 if gaps else min(known)
+        return tuple(range(first, self.split.evaluation[1] + 1))
 
     def _build_panel(self):
         """Return one row per active corridor and period, sorted by corridor and year.
@@ -162,8 +174,8 @@ class Dataset:
     def _with_inputs(self, model, forecast_year):
         """Return the active corridors with their inputs, for the years a model trains on and the forecast year.
 
-        The first of these years has `history_years` periods before it, and all covariates of the
-        model reach back to the year before it.
+        The first of these years is a training year with `history_years` periods before it, and all
+        covariates of the model reach back to the year before it.
 
         Args:
             model: A model or model class. Its attributes say which inputs it uses, and whether
@@ -177,8 +189,8 @@ class Dataset:
         Raises:
             ValueError: If the training period leaves the model no year to train on.
         """
-        covered = features.first_row_year(model.pair_features, model.country_features)
-        years = [year for year in self.split.years[model.history_years :] if year >= covered]
+        first = max(self.split.train[0], features.first_row_year(model.pair_features, model.country_features))
+        years = [year for year in self.periods[model.history_years :] if year >= first]
         if not years or years[0] >= forecast_year:
             raise ValueError(
                 f"The training period is too short: '{model.name}' has no year to train on. "
@@ -186,7 +198,7 @@ class Dataset:
             )
         rows = self._with_history(model.history_years)
         rows = rows.filter(pl.col("year").is_between(years[0], forecast_year)).sort("year", *CORRIDOR)
-        rows = features.add_covariates(rows, model.pair_features, model.country_features, self.split.years)
+        rows = features.add_covariates(rows, model.pair_features, model.country_features, self.periods)
         if model.scaled_inputs:
             rows = scaling.scale_inputs(rows, model, forecast_year)
         return rows
