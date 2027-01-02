@@ -124,6 +124,11 @@ its density, labour force, GDP and its growth, GDP per capita, inflation, unempl
 remittances, under-5 mortality, conflict deaths, precipitation and people who live closer. Models that learn a flow
 learn log(1 + flow), except where the table says otherwise.
 
+**Covariates that start later than the flows:** `visa_needed` starts in 1973 and `foreign_investment` in 1970. The last
+four models in the table learn from earlier flows too. Until such a covariate starts, they get its mean for every
+corridor, and a column such as `visa_needed_known` tells them: it is 0 in these years and 1 from then on. A dataset in
+which all training years come later has no such column.
+
 ## Covariates
 
 The tables are in `deep_migration/data/gravity/tables/`, with the source of every value next to it. A model asks
@@ -142,8 +147,8 @@ for a covariate by the name below. A dataset can have years from 1961 to 2026.
 | `unemployment` | % | 1960–2025 | World Bank: ILO model from 1991 on, then national estimates |
 | `labour_force`, `women_in_labour_force` | persons, % | 1960–2025 | World Bank: ILO model from 1990 on, then national participation rates times the people from 15 on |
 | `urban_share`, `secondary_enrolment` | % | 1960/1970–2025 | World Bank |
-| `conflict_deaths` | deaths in the year | 1989–2025 | UCDP Organized Violence |
-| `armed_conflict`, `war` | 1 from 25 and from 1,000 deaths in the year on, else 0 | 1989–2025 | UCDP Organized Violence |
+| `conflict_deaths` | deaths in the year | 1960–2025 | UCDP Organized Violence from 1989 on, PRIO Battle Deaths before |
+| `armed_conflict`, `war` | 1 from 25 and from 1,000 deaths in the year on, else 0 | 1960–2025 | UCDP Organized Violence from 1989 on, UCDP/PRIO Armed Conflict before |
 | `share_christian`, `share_jewish`, `share_muslim`, `share_hindu`, `share_buddhist`, `share_not_religious` | share of these six groups together | every 5 years, 1960–2010 | World Religion Project |
 | `temperature`, `precipitation` | °C on average, mm in the year | 1960–2025 | CRU CY 4.10, then the World Bank climate portal, which ends in 2022 |
 | `rainy_days` | days in the year with at least 0.1 mm | 1960–2025 | CRU CY 4.10 |
@@ -162,9 +167,17 @@ for a covariate by the name below. A dataset can have years from 1961 to 2026.
 - **Trade:** in nearly all countries, trade in goods and services is 1 to 2.3 times trade in goods alone. A fallback
   outside 0.5 to 3 times is left out, because then one of the two sources is wrong. An example is Liberia up to 1987,
   with 2% of GDP in the balance of payments and 85% for goods alone.
+- **Conflict before 1989:** UCDP/PRIO lists which countries had an armed conflict or a war, and PRIO estimates how many
+  people died in it. The list decides, even if the estimate is on the other side of the limit. Where PRIO only gives a
+  lowest and a highest number, the geometric mean of the two counts. The deaths in a war between states are split equally
+  over these states. Both sources leave out violence without a government on either side and attacks on civilians, so
+  numbers before 1989 are too low where these were common, such as in Cambodia in the 1970s. In 1989–2008, where both
+  kinds of data exist, they agree on `armed_conflict` in 94% and on `war` in 98% of all countries and years, and
+  log(1 + deaths) has a correlation of 0.84.
 - **Gaps** take the last known earlier value. If a country has none, it gets that year's median over all countries
-  with a value. A later value is never used. A model starts to learn in the first year after
-  all its covariates have begun, and stops with a message if that leaves no training year.
+  with a value. A later value is never used.
+- **First year to learn from:** the first one with enough earlier flows for the model. For models with covariates that
+  change over time it is 1961 or later, because most covariates start in 1960.
 - **Revised figures:** these are the figures published in December 2026, not the ones known in the year itself. The climate
   figures of a year come out in the middle of the next one.
 - **Former states:** in the religion, conflict and visa data, Serbia continues Yugoslavia and Russia the Soviet Union.
@@ -228,7 +241,7 @@ the median, or 0 for `migrant_stock`. The last two rows count pairs of these cou
 | `foreign_investment` | 0 | 54 | 72 | 80 | 92 | 94 | 96 | 98 |
 | `secondary_enrolment` | 0 | 19 | 74 | 81 | 85 | 92 | 97 | 99 |
 | `remittances_share` | 0 | 6 | 48 | 60 | 76 | 83 | 93 | 96 |
-| `conflict_deaths`, `armed_conflict`, `war` | 0 | 0 | 0 | 87 | 98 | 98 | 99 | 99 |
+| `conflict_deaths`, `armed_conflict`, `war` | 99 | 99 | 99 | 99 | 99 | 99 | 99 | 99 |
 | `labour_force`, `women_in_labour_force` | 24 | 56 | 71 | 97 | 98 | 98 | 98–99 | 99–100 |
 | `unemployment` | 1 | 11 | 33 | 58 | 97 | 97 | 99 | 99 |
 | `visa_needed` | 0 | 0 | 66 | 69 | 88 | 90 | 92 | 100 |
@@ -239,9 +252,7 @@ the median, or 0 for `migrant_stock`. The last two rows count pairs of these cou
   pairs hold 92% and 98% of all migrants in the Beyer data of that year.
 - Before 1990, unemployment and the labour force come from censuses and surveys. Many countries have one every few years,
   and the last known value counts in between.
-- `boosted_trees`, `random_forest_rich`, `ridge_rich` and `minakawa_mlp_rich` use the conflict data, which start in 1989,
-  so they cannot learn from flows before 1990. `gravity_model` and `poisson_gravity` can start with flows of 1961. The
-  other models can start with the flows themselves, or with GDP in 1960.
+- No yearly data on visas before 1973 and on foreign investment before 1970 were found for these countries.
 
 ## Credits and licences
 
@@ -256,7 +267,9 @@ stay under the terms of their sources, not under the licence of the code.
 | [World Bank Global Bilateral Migration Database](https://datacatalog.worldbank.org/search/dataset/0039577) | Özden, Parsons, Schiff and Walmsley (2011), Where on Earth is Everybody? The Evolution of Global Bilateral Migration 1960–2000, World Bank Economic Review 25(1) | CC BY 4.0 |
 | [OECD](https://data-explorer.oecd.org/) | OECD, International Migration Database | [OECD terms](https://www.oecd.org/en/about/terms-conditions.html), by default CC BY 4.0 |
 | [Penn World Table 11.0](https://www.rug.nl/ggdc/productivity/pwt/) | Feenstra, Inklaar and Timmer (2015), The Next Generation of the Penn World Table, American Economic Review 105(10) | CC BY 4.0 |
-| [UCDP](https://ucdp.uu.se/downloads/) | Uppsala Conflict Data Program, Organized Violence dataset 26.1 | CC BY 4.0 |
+| [UCDP](https://ucdp.uu.se/downloads/) | Uppsala Conflict Data Program, Organized Violence dataset 26.1; Davies, Pettersson and Öberg (2026), Organized violence 1989–2025, and violent political protests, Journal of Peace Research | CC BY 4.0 |
+| [UCDP/PRIO](https://ucdp.uu.se/downloads/) | UCDP/PRIO Armed Conflict Dataset 26.1; Gleditsch, Wallensteen, Eriksson, Sollenberg and Strand (2002), Armed Conflict 1946–2001: A New Dataset, Journal of Peace Research 39(5) | CC BY 4.0 |
+| [PRIO](https://www.prio.org/data/1) | PRIO Battle Deaths Dataset 3.1; Lacina and Gleditsch (2005), Monitoring Trends in Global Combat: A New Dataset of Battle Deaths, European Journal of Population 21(2–3) | The page names no terms |
 | [CRU CY 4.10](https://crudata.uea.ac.uk/cru/data/hrg/cru_ts_4.10/crucy.2606161920.v4.10/) | Climatic Research Unit, University of East Anglia; Harris, Osborn, Jones and Lister (2020), Version 4 of the CRU TS monthly high-resolution gridded multivariate climate dataset, Scientific Data 7, 109 | ODbL 1.0, the contents DbCL 1.0: credit the source and share derived tables under the same licence. This covers all climate values here, also the anomalies |
 | [World Bank climate portal](https://climateknowledgeportal.worldbank.org/) | World Bank, Climate Change Knowledge Portal, observed data from CRU TS 4.07 | CC BY 4.0 |
 | [CEPII Gravity](https://www.cepii.fr/CEPII/en/bdd_modele/bdd_modele_item.asp?id=8), version 202211 | Conte, Cotterlaz and Mayer (2022), The CEPII Gravity Database, CEPII Working Paper 2022-05 | Etalab 2.0 |

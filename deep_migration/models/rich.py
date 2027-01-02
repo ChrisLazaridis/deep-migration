@@ -58,8 +58,8 @@ COUNTRY_FEATURES = (
 class RichModel(base.Tunable, base.MigrationModel):
     """Learns how log(1 + flow) changes from the year before, from all inputs.
 
-    The inputs are the scaled flows of the last five years, the corridor covariates and the covariates
-    of both countries. The forecast adds the learned change to last year's flow.
+    The inputs are the scaled flows of the last five years, the corridor covariates, the covariates of
+    both countries and the `<covariate>_known` columns, if there are any. The forecast adds the learned change to last year's flow.
     Subclasses only create the regression.
 
     Attributes:
@@ -70,11 +70,11 @@ class RichModel(base.Tunable, base.MigrationModel):
     pair_features = PAIR_FEATURES
     country_features = COUNTRY_FEATURES
 
-    def input_names(self):
-        """Return the names of the input columns, in the order the regression gets them."""
+    def input_names(self, rows):
+        """Return the names of the input columns of a table, in the order the regression gets them."""
         past_flows = [f"scaled_previous_flow_{lag}" for lag in range(1, self.history_years + 1)]
         sides = [f"{side}_{name}" for side in ("origin", "destination") for name in self.country_features]
-        return [*past_flows, *self.pair_features, *sides]
+        return [*past_flows, *self.pair_features, *sides, *base.known_columns(rows)]
 
     def fit(self, train, seed):
         """Learn the change in log(1 + flow) from the year before.
@@ -110,7 +110,7 @@ class RichModel(base.Tunable, base.MigrationModel):
 
     def _inputs(self, rows):
         """Return the inputs of the rows [rows, inputs]."""
-        return rows.select(self.input_names()).to_numpy()  # [rows, inputs]
+        return rows.select(self.input_names(rows)).to_numpy()  # [rows, inputs]
 
 
 @registry.register_model("boosted_trees")
@@ -203,7 +203,7 @@ class BoostedTrees(RichModel):
         """
         matrix = xgboost.DMatrix(self._inputs(rows))  # [rows, inputs]
         values = self.regressor.get_booster().predict(matrix, pred_contribs=True)  # [rows, inputs + 1]
-        return pl.DataFrame(values[:, :-1], schema=self.input_names(), orient="row")  # [rows, inputs]
+        return pl.DataFrame(values[:, :-1], schema=self.input_names(rows), orient="row")  # [rows, inputs]
 
     def _build_regressor(self, seed):
         """Return the unfitted XGBoost regression.

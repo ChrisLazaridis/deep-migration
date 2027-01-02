@@ -9,6 +9,8 @@ from deep_migration.data import dataset
 from deep_migration.data import features
 from deep_migration.data import former_states
 from deep_migration.data.gravity import store
+from deep_migration.models import base
+from deep_migration.models import rich
 from deep_migration.models import rules
 
 
@@ -63,6 +65,33 @@ def test_dataset(flows_csv):
     inputs = data.training_rows(WithCovariates, 2008).select("scaled_previous_flow_1", "distance_km").to_numpy()
     assert inputs.mean(axis=0) == pytest.approx([0, 0])
     assert inputs.std(axis=0) == pytest.approx([1, 1])
+
+
+def test_late_covariates(flows_csv):
+    """Learn from years in which some covariates do not exist yet: investment starts in 1970, visas in 1973."""
+    earlier = builder.read_table(flows_csv).with_columns(pl.col("year") - 30).rename({"flow": "inflow"})
+    earlier.write_csv("earlier.csv")
+    split = dataset.YearSplit((1965, 1975), (1976, 1977), (1978, 1980))
+    data = builder.build_dataset("earlier.csv", "earlier", split)
+    train = data.training_rows(rich.RidgeRich, 1978)
+    assert train["year"].min() == 1970
+
+    # A covariate is 0 until it starts, and scaled over the years in which it is known.
+    for name, start in (("visa_needed", 1973), ("origin_foreign_investment", 1970)):
+        known = train[f"{name.removeprefix('origin_')}_known"]
+        assert known.to_list() == (train["year"] > start).cast(pl.Float64).to_list()
+        assert (train.filter(known == 0)[name] == 0).all()
+        assert train.filter(known == 1)[name].n_unique() > 1
+    assert base.known_columns(train) == ["foreign_investment_known", "visa_needed_known"]
+
+    # Visas are known for the first time in the year to forecast. The model never saw them, so they stay 0.
+    short = dataset.YearSplit((1965, 1971), (1972, 1973), (1974, 1975))
+    short = builder.build_dataset("earlier.csv", "short", short)
+    assert (short.forecast_rows(rich.RidgeRich, 1974).select("visa_needed", "visa_needed_known") == 0).to_numpy().all()
+
+    model = rich.RidgeRich()
+    model.fit(train, seed=0)
+    assert np.isfinite(model.predict(data.forecast_rows(rich.RidgeRich, 1978))).all()
 
 
 class OneRulePerKind(rules.Persistence):

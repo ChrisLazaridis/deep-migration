@@ -3,6 +3,9 @@
 Skewed inputs are taken as logarithms. Then every input gets mean 0 and standard deviation 1 over all
 active corridors in the years a model trains on. A model for a later year trains on more years, so it
 gets new scales. The forecast year itself is never measured.
+
+A covariate that is empty because it starts later becomes 0, which is its mean. Its column
+`<name>_known` is not scaled.
 """
 
 import polars as pl
@@ -69,12 +72,17 @@ def _scale(rows, name, columns, measured_columns, forecast_year):
         forecast_year: Only rows of earlier years are measured.
 
     Returns:
-        The table with the scaled columns. An input that never changes becomes 0.
+        The table with the scaled columns. An input that never changes becomes 0. So does one that has
+        no value yet in the measured rows, together with its column `<name>_known`.
     """
     values = pl.col(columns).cast(pl.Float64)
     if name in LOGARITHMIC:
         values = values.sign() * values.abs().log1p()
     rows = rows.with_columns(values)
-    measured = rows.filter(pl.col("year") < forecast_year).select(measured_columns).to_numpy()  # [rows, columns]
+    measured = rows.filter(pl.col("year") < forecast_year).select(measured_columns).drop_nulls()
+    if measured.is_empty():
+        # The model cannot learn from it, not even if it is known in the forecast year.
+        return rows.with_columns(pl.lit(0.0).alias(column) for column in [*columns, f"{name}_known"])
+    measured = measured.to_numpy()  # [rows, columns]
     deviation = measured.std() if measured.min() < measured.max() else 1
-    return rows.with_columns((pl.col(columns) - measured.mean()) / deviation)
+    return rows.with_columns(((pl.col(columns) - measured.mean()) / deviation).fill_null(0))

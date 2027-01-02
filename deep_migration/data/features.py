@@ -5,6 +5,9 @@ data this is the year Y-1. Country covariates are summed up over these years by 
 corridor covariates take the last known value up to Y-1. A gap is filled with the last known earlier
 value. If there is none, it is filled with the median of that period over all countries or corridors
 that have a value. A later value is never used.
+
+A few covariates start later than the flows of some datasets. Before that they are empty, and an extra
+column says from when on they are known.
 """
 
 import polars as pl
@@ -60,16 +63,10 @@ def first_row_year(pair_features, country_features):
         country_features: Names of country covariates.
 
     Returns:
-        The year after the one in which the last of the covariates starts, or 0 if none of them
-        changes over time.
-
-    Raises:
-        ValueError: If a country covariate is unknown.
+        The year after `store.FIRST_YEAR`, or 0 if none of the covariates changes over time.
     """
-    names = [*country_features, *(name for name in pair_features if name in store.YEARLY_PAIR_FEATURES)]
-    if set(pair_features) & set(surroundings.PEOPLE_CLOSER_FEATURES):
-        names.append("population")
-    return max((store.first_year(name) + 1 for name in names), default=0)
+    changes = bool(country_features) or not set(pair_features) <= set(store.FIXED_PAIR_FEATURES)
+    return store.FIRST_YEAR + 1 if changes else 0
 
 
 def add_covariates(rows, pair_features, country_features, periods):
@@ -84,7 +81,9 @@ def add_covariates(rows, pair_features, country_features, periods):
         periods: The first year of every period, increasing and without gaps between the periods.
 
     Returns:
-        The rows in their original order, with the new columns.
+        The rows in their original order, with the new columns. A covariate that starts after the
+        period before the first row is empty until then. It comes with a column `<name>_known`, which
+        is 0 in these rows and 1 in all others.
 
     Raises:
         ValueError: If a covariate is unknown.
@@ -102,7 +101,19 @@ def add_covariates(rows, pair_features, country_features, periods):
             rows = _add_people_closer(rows, name, periods)
         else:
             rows = _add_yearly_pair_feature(rows, name)
-    return rows
+    yearly = [name for name in pair_features if name in store.YEARLY_PAIR_FEATURES]
+    return _mark_late_covariates(rows, [*country_features, *yearly])
+
+
+def _mark_late_covariates(rows, names):
+    """Add the column `<name>_known` for every covariate that has no value yet in the first rows."""
+    starts = {name: store.first_year(name) for name in names}
+    first_row = rows["year"].min()
+    return rows.with_columns(
+        (pl.col("year") > start).cast(pl.Float64).alias(f"{name}_known")
+        for name, start in starts.items()
+        if start >= first_row
+    )
 
 
 def _periods_of(rows, periods):

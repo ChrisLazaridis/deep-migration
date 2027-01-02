@@ -40,6 +40,8 @@ forecasting. These rules apply to all new code. The old code is never a model fo
 - Corridor masks are built when the dataset is built, from training years only, never from evaluation years.
   They are saved with the dataset and applied in both training and evaluation. Their rules are documented.
 - Never exclude a country by name. A corridor is left out only because a documented mask rule says so.
+- Models learn from the earliest flows a dataset has. A covariate that starts later gets a neutral value until then, and
+  a `<covariate>_known` column says so. Never fill it with later values.
 - A flow that was not reported is missing, not zero. The previous flow is the last reported one.
 - Models receive scaled inputs. One rule scales them for every model, with statistics of the years that model trains
   on, so every rolling evaluation year has its own. A model may ask for raw inputs instead, as the two Minakawa models

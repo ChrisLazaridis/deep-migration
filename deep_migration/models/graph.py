@@ -210,7 +210,8 @@ class GraphModel(base.Tunable, base.MigrationModel):
 
     Attributes:
         country_features: The inputs of every node.
-        corridor_inputs: Columns with the inputs of every corridor.
+        corridor_inputs: Columns with the inputs of every corridor. The `<covariate>_known` columns are
+            added to them.
         scaled_inputs: False, so that GDP and distance are not standardised.
         embedding_dims: Embedding sizes the search chooses from.
         max_learning_rate: Largest learning rate the search tries.
@@ -346,7 +347,7 @@ class GraphModel(base.Tunable, base.MigrationModel):
         target, weight = self._build_targets(train)  # [rows], [rows]
         # The encoder has to be created before the decoder: the initial weights depend on the order.
         encoder = GraphEncoder(len(self.country_features), self.encoder_layers, self.embedding_dim, self.dropout)
-        decoder = self._build_decoder(len(self.corridor_inputs))
+        decoder = self._build_decoder(graph.corridor_values.shape[1])
         self.network = GraphNetwork(encoder, decoder).to(self.device)
         return graph, target, weight
 
@@ -420,7 +421,8 @@ class GraphModel(base.Tunable, base.MigrationModel):
         """
         nodes = country_nodes(rows, self.country_features)
         node_values = nodes.select(self.country_features).to_numpy()  # [nodes, node_channels]
-        corridor_values = rows.select(self.corridor_inputs).to_numpy()  # [rows, edge_channels]
+        corridor_inputs = [*self.corridor_inputs, *base.known_columns(rows)]
+        corridor_values = rows.select(corridor_inputs).to_numpy()  # [rows, edge_channels]
         if not self.scaled_inputs:
             # The gravity equation of the paper is linear in the logarithms of GDP and distance.
             node_values = np.log(node_values)  # [nodes, node_channels]

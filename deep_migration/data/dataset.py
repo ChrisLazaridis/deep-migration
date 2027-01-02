@@ -174,8 +174,8 @@ class Dataset:
     def _with_inputs(self, model, forecast_year):
         """Return the active corridors with their inputs, for the years a model trains on and the forecast year.
 
-        The first of these years is a training year with `history_years` periods before it, and all
-        covariates of the model reach back to the year before it.
+        The first of these years is a training year with `history_years` periods before it, and not
+        before `features.first_row_year`.
 
         Args:
             model: A model or model class. Its attributes say which inputs it uses, and whether
@@ -194,7 +194,7 @@ class Dataset:
         if not years or years[0] >= forecast_year:
             raise ValueError(
                 f"The training period is too short: '{model.name}' has no year to train on. "
-                "Its flows or covariates start too late."
+                "It needs more periods with flows before that."
             )
         rows = self._with_history(model.history_years)
         rows = rows.filter(pl.col("year").is_between(years[0], forecast_year)).sort("year", *CORRIDOR)

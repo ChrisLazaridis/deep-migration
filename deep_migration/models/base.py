@@ -36,6 +36,11 @@ def is_decline(flow, previous_flow):
     return log_change(flow, previous_flow) < -SURGE_THRESHOLD
 
 
+def known_columns(rows):
+    """Return the names of the columns `<covariate>_known` of a table, in their order."""
+    return [column for column in rows.columns if column.endswith("_known")]
+
+
 class MigrationModel(abc.ABC):
     """Forecasts how many people move from each origin to each destination per year.
 
@@ -49,6 +54,10 @@ class MigrationModel(abc.ABC):
     active corridors in the years the model trains on. The past flows then arrive twice: in migrants,
     and scaled as `scaled_previous_flow_1` and so on. If it is false, the covariates arrive in their
     own units and the past flows only in migrants.
+
+    A covariate that starts later than the first training year is 0 until then, or empty if the inputs
+    are not scaled. An extra column `<covariate>_known` is 0 in these rows and 1 in all others. See
+    `known_columns`. Datasets whose training years start later have no such column.
 
     Subclasses list their inputs with the class attributes below and implement `fit` and
     `predict`. Their constructor arguments are the settings that tuning may choose.
