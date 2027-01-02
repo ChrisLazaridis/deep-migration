@@ -10,6 +10,9 @@ import polars as pl
 
 TABLES = importlib.resources.files("deep_migration.data.gravity") / "tables"
 
+# The first year with covariates that change over time. Religion is older, and a few start later.
+FIRST_YEAR = 1960
+
 # Covariates that describe a corridor and never change.
 FIXED_PAIR_FEATURES = (
     "distance_km",

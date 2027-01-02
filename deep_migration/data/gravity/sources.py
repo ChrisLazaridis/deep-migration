@@ -75,6 +75,17 @@ SOURCES = {
         page="https://ucdp.uu.se/downloads/",
         url="https://ucdp.uu.se/downloads/organizedviolencecy/organizedviolencecy-261-csv.zip",
     ),
+    "ucdp_prio": Source(
+        file="ucdp-prio-acd-261-csv.zip",
+        page="https://ucdp.uu.se/downloads/",
+        url="https://ucdp.uu.se/downloads/ucdpprio/ucdp-prio-acd-261-csv.zip",
+    ),
+    "prio_battle_deaths": Source(
+        file="PRIO Battle Deaths Dataset 31.xls",
+        page="https://www.prio.org/data/1",
+        url="https://cdn.cloud.prio.org/files/d21ef702-a546-45a8-b3c9-5b520dcc1239/"
+        "PRIO%20Battle%20Deaths%20Dataset%2031.xls?inline=true",
+    ),
     "cru_cy": Source(
         file="cru_cy/{}",
         page="https://crudata.uea.ac.uk/cru/data/hrg/cru_ts_4.10/crucy.2606161920.v4.10/",
